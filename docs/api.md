@@ -20,3 +20,17 @@ Last two endpoints require explicit Authorization: Bearer DAO_DEV_TOKEN. The ser
 | GET | /api/v1/estate | Authenticated local character's protected parcel |
 
 Coordinates are zero-based, 0–99. Window edges must stay inside the world; each dimension 1–20, invalid/missing input 400. Estate returns 404 before provisioning, 401 without a valid local token. Character creation returns 409 if the starter parcel pool is exhausted; all grants roll back in the same transaction.
+
+## FARM-01 development endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /farm | Local browser farm |
+| GET | /api/v1/farm | Private plots, active planting status, available stock and labor |
+| POST | /api/v1/farm/command | Atomic plant, harvest or clear |
+
+Farm API requires the same explicit bearer token. No client time, character ID or yield is accepted. Example body:
+```json
+{"request_id":"local-request-000001","plot_id":1,"action":{"kind":"plant","crop":"rice"}}
+```
+For harvest or clear use {"kind":"harvest","planting_id":123} or {"kind":"clear","planting_id":123}. Obtain plot and planting IDs from the farm view. IDs are positive integers. A successful request_id (16–64 ASCII letters, digits, hyphens or underscores) is scoped to the character; an identical retry returns the original receipt, while changing the plot/action returns 409. Failures do not persist a receipt. 400 invalid command; 401 missing/invalid token for valid JSON; 404 missing character or inaccessible plot; 409 business conflict (occupied, not ready, spoiled, no seed, labor limit, mismatched planting or request ID); 503 DB error. Malformed JSON is rejected by Axum. All private reads are non-mutating. The UI holds its local token and pending command only in memory.

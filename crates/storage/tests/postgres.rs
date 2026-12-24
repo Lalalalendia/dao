@@ -8,8 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[ignore = "requires a dedicated DAO_TEST_DATABASE_URL"]
 async fn concurrent_grant_restart_and_exhaustion() {
     let url = std::env::var("DAO_TEST_DATABASE_URL").expect("dedicated test database required");
-    let store = Storage::connect(&url).await.unwrap();
     let pool = PgPool::connect(&url).await.unwrap();
+    let db: String = sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap();
+    assert_eq!(db, "dao_test", "destructive test requires disposable database");
+    let store = Storage::connect(&url).await.unwrap();
     let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let subject = Subject::verified_external("test", &serial.to_string()).unwrap();
     let before: i64 = sqlx::query_scalar("SELECT starter_reserve_minor FROM dao.world WHERE id=1")

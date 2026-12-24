@@ -3,6 +3,7 @@ use dao_engine::{DEFAULT_REGION, STARTER_BALANCE_MINOR, STARTER_ITEMS, STARTER_P
 use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
 
 mod world;
+mod farm;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -11,6 +12,17 @@ pub enum StorageError {
     ReserveExhausted,
     LandExhausted,
     InvalidWindow,
+    CharacterMissing,
+    PlotMissing,
+    InvalidCommand,
+    RequestConflict,
+    PlotOccupied,
+    PlantingMismatch,
+    CropNotReady,
+    CropSpoiled,
+    CropNotSpoiled,
+    NoSeed,
+    LaborExhausted,
 }
 
 impl From<sqlx::Error> for StorageError {

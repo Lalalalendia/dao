@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+pub mod farm;
+
 /// Authentication adapter creates this value after verifying an identity.
 /// No HTTP request may deserialize or choose its own subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
