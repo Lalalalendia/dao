@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DAO — Карта мира</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#17241e;color:#edf0e7;font:15px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(24px,5vw,36px);margin:10px 0}
+p{margin:8px 0}section{border:1px solid #495a4d;background:#23352b;border-radius:12px;padding:15px;margin-top:12px}
+.controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.controls label{display:grid;gap:4px}button,input{font:inherit;border:1px solid #6b826b;border-radius:6px;padding:7px 10px}input{min-width:0;background:#192a21;color:#fff;width:80px}input[type=password]{width:min(220px,100%)}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid #ffdc7f;outline-offset:2px}
+#map{display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:2px;max-width:620px;width:100%;margin:12px auto;aspect-ratio:1}
+.cell{border-radius:2px;min-width:0;background:#65814e}.starter{background:#729359}.expansion{background:#ab975d}.emergency{background:#738ab0}.road{background:#a9aaa0}.occupied{background:#9c654f}.own{background:#ffdf80;outline:2px solid white;z-index:1}
+.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:13px}.legend span::before{content:"";display:inline-block;width:12px;height:12px;background:var(--swatch);margin-right:5px;border-radius:2px;vertical-align:-1px}
+.region-buttons{display:flex;flex-wrap:wrap;gap:6px}.region-buttons button{background:#344a3c;color:#f0f3e7}
+#status{min-height:1.6em;color:#d4dfab}#estate{min-height:1.5em}
+</style></head><body><main>
+<a href="/">← DAO</a><h1>Карта мира</h1>
+<p>Единая карта 100 × 100. Одна клетка — владение; стартовое владение содержит четыре грядки.</p>
+<section><h2>Регионы</h2><div class="region-buttons" id="regions"></div></section>
+<section>
+<form id="viewport" class="controls"><label>X <input id="x" type="number" min="0" max="80" value="0" required></label><label>Y <input id="y" type="number" min="0" max="80" value="25" required></label><button>Показать 20 × 20</button></form>
+<p id="status" role="status" aria-live="polite">Загрузка карты…</p>
+<div id="map" role="img" aria-label="Участок карты"></div>
+<div class="legend"><span style="--swatch:#729359">Стартовый</span><span style="--swatch:#ab975d">Расширение</span><span style="--swatch:#738ab0">Аварийный резерв</span><span style="--swatch:#a9aaa0">Дорога</span><span style="--swatch:#9c654f">Занят</span><span style="--swatch:#ffdf80">Мой</span></div>
+</section>
+<section><h2>Моё владение</h2><div class="controls"><label>Локальный токен <input id="token" type="password" autocomplete="off"></label><button id="find" type="button">Найти владение</button></div><p id="estate" role="status" aria-live="polite"></p><small>Токен хранится только до закрытия страницы. Настоящая авторизация ещё не подключена.</small></section>
+</main><script>
+"use strict";
+const byId=id=>document.getElementById(id);
+const regions=[["Север",0,0],["Горы",50,0],["Равнины",0,25],["Леса",0,50],["Болота",50,50],["Пустоши",0,75],["Духовные долины",50,75]];
+const regionNames={north:"Север",mountains:"Горы",plains:"Равнины",spirit_forest:"Леса",marsh:"Болота",wastes:"Пустоши",spirit_valleys:"Духовные долины"};
+const kinds={starter:"Стартовый",expansion:"Расширение",emergency:"Аварийный резерв",road:"Дорога"};
+let estate=null, generation=0;
+async function show(x,y){
+  const turn=++generation;
+  byId("x").value=x;byId("y").value=y;byId("status").textContent="Загрузка…";
+  try{
+    const r=await fetch("/api/v1/world/tiles?"+new URLSearchParams({x,y,width:20,height:20}));
+    if(!r.ok)throw Error("HTTP "+r.status);
+    const tiles=await r.json();if(turn!==generation)return;
+    const frag=document.createDocumentFragment();let occupied=0;
+    for(const t of tiles){const node=document.createElement("div");node.className="cell";
+      if(Object.hasOwn(kinds,t.kind))node.classList.add(t.kind);
+      if(t.occupied){node.classList.add("occupied");occupied++;}
+      if(estate&&t.x===estate.x&&t.y===estate.y)node.classList.add("own");
+      node.title=t.x+", "+t.y+" · "+regionNames[t.region]+" · "+kinds[t.kind]+(t.occupied?" · занят":"");frag.append(node);}
+    byId("map").replaceChildren(frag);
+    byId("status").textContent="X "+x+"–"+(x+19)+", Y "+y+"–"+(y+19)+" · занято "+occupied+" из "+tiles.length;
+    byId("map").setAttribute("aria-label",byId("status").textContent);
+  }catch(e){if(turn===generation){byId("map").replaceChildren();byId("status").textContent="Не удалось загрузить карту: "+e.message;}}
+}
+for(const [name,x,y] of regions){const b=document.createElement("button");b.type="button";b.textContent=name;b.onclick=()=>show(x,y);byId("regions").append(b);}
+byId("viewport").addEventListener("submit",e=>{e.preventDefault();show(Number(byId("x").value),Number(byId("y").value));});
+byId("find").onclick=async()=>{
+  const token=byId("token").value;byId("token").value="";
+  if(!token){byId("estate").textContent="Введите локальный токен.";return;}
+  try{const r=await fetch("/api/v1/estate",{headers:{Authorization:"Bearer "+token}});
+    if(!r.ok)throw Error(r.status===404?"Сначала создайте персонажа.":"HTTP "+r.status);
+    estate=await r.json();byId("estate").textContent="Владение: "+estate.x+", "+estate.y+" · "+regionNames[estate.region]+" · "+estate.plots+" грядки";
+    show(Math.min(80,Math.max(0,estate.x-10)),Math.min(80,Math.max(0,estate.y-10)));
+  }catch(e){byId("estate").textContent=e.message;}
+};
+show(0,25);
+</script></body></html>

@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+pub mod world;
+
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;
 pub const STARTER_RESERVE_MINOR: i64 = 10_000_000;

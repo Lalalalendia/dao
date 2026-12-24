@@ -2,11 +2,15 @@ use dao_contracts::{CharacterView, Subject};
 use dao_engine::{DEFAULT_REGION, STARTER_BALANCE_MINOR, STARTER_ITEMS, STARTER_PLOTS};
 use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
 
+mod world;
+
 #[derive(Debug)]
 pub enum StorageError {
     Database(sqlx::Error),
     Migration(sqlx::migrate::MigrateError),
     ReserveExhausted,
+    LandExhausted,
+    InvalidWindow,
 }
 
 impl From<sqlx::Error> for StorageError {
@@ -117,6 +121,7 @@ async fn grant(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Storag
     if n != 1 {
         return Err(StorageError::ReserveExhausted);
     }
+    world::claim_starter(tx, id).await?;
     sqlx::query("INSERT INTO dao.wallets(character_id, balance_minor) VALUES ($1, $2)")
         .bind(id)
         .bind(STARTER_BALANCE_MINOR)

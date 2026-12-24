@@ -10,3 +10,13 @@
 | POST | /api/v1/character | Idempotent creation and starter grant |
 
 Last two endpoints require explicit Authorization: Bearer DAO_DEV_TOKEN. The server binds to loopback only. No cookie, no client-provided subject, no real login. Do not publish this development API. GET has no writes. POST responds 200 whether newly created or already present; 401 missing/invalid token, 409 finite starter reserve exhausted, 503 storage unavailable. Production auth, CSRF/Origin for cookie sessions, rate limits, HTTPS, and idempotent general commands are pending.
+
+## WORLD-01 development endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /world | Interactive coordinate viewport (no world mutation) |
+| GET | /api/v1/world/tiles?x=0&y=25&width=20&height=20 | Bounded public occupancy, no owner identities |
+| GET | /api/v1/estate | Authenticated local character's protected parcel |
+
+Coordinates are zero-based, 0–99. Window edges must stay inside the world; each dimension 1–20, invalid/missing input 400. Estate returns 404 before provisioning, 401 without a valid local token. Character creation returns 409 if the starter parcel pool is exhausted; all grants roll back in the same transaction.
