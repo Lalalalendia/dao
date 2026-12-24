@@ -28,7 +28,22 @@ pub struct Storage {
 
 impl Storage {
     pub async fn connect(url: &str) -> Result<Self, StorageError> {
-        let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
+        // PostgreSQL defaults to "$user", public. With role dao, creating
+        // schema dao would change where SQLx resolves _sqlx_migrations
+        // on the next connection. Pin the path BEFORE any migration.
+        // Application tables remain explicitly schema-qualified.
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET search_path TO public")
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await?;
         sqlx::migrate!("../../migrations").run(&pool).await?;
         Ok(Self { pool })
     }

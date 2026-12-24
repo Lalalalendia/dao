@@ -40,7 +40,27 @@ async fn concurrent_grant_restart_and_exhaustion() {
         .bind(first.character_id).fetch_one(&pool).await.unwrap();
     assert_eq!(batches, 12);
     drop(store);
-    let restarted = Storage::connect(&url).await.unwrap();
+    // Verify the exact failure mode when PostgreSQL role and application
+    // schema share the name dao. Reconnect with the default server path;
+    // Storage must pin its own path on every connection.
+    let migration_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public._sqlx_migrations WHERE version=1 AND success",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(migration_count, 1);
+    let shadow_history: bool = sqlx::query_scalar(
+        "SELECT to_regclass('dao._sqlx_migrations') IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!shadow_history, "migration history must not move to dao schema");
+    let (left, right) = tokio::join!(Storage::connect(&url), Storage::connect(&url));
+    let restarted = left.unwrap();
+    let another = right.unwrap();
+    assert_eq!(another.character(&subject).await.unwrap(), Some(first.clone()));
     assert_eq!(restarted.character(&subject).await.unwrap(), Some(first.clone()));
     assert_eq!(restarted.provision(&subject).await.unwrap(), first);
 
