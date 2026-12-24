@@ -1,0 +1,13 @@
+[package]
+name = "dao-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dao-contracts.workspace = true
+dao-engine.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
