@@ -42,6 +42,7 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p dao-storage --test postgres -- --ignored
       - run: cargo test -p dao-storage --test world -- --ignored
+      - run: cargo test -p dao-storage --test farm -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
@@ -71,3 +72,4 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/estate)" = 401
           curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/estate > /tmp/estate.json
           python3 -c 'import json,urllib.request; e=json.load(open("/tmp/estate.json")); assert e["plots"]==4; url="http://127.0.0.1:8080/api/v1/world/tiles?x={}&y={}&width=1&height=1".format(e["x"],e["y"]); t=json.load(urllib.request.urlopen(url)); assert len(t)==1 and t[0]["occupied"] and t[0]["kind"]=="starter"; assert set(t[0])=={"x","y","region","kind","occupied"}'
+          python3 scripts/farm_smoke.py

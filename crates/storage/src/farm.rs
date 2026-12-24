@@ -199,9 +199,9 @@ fn matching(active: Option<Active>, planting_id: i64) -> Result<Active,StorageEr
 
 async fn spend_labor(tx:&mut Tx<'_>, id:i64, now:i64)->Result<(),StorageError> {
     let n=sqlx::query(
-        "INSERT INTO dao.farm_labor(character_id,day_number,used) VALUES ($1,$2,$3)
-         ON CONFLICT(character_id,day_number) DO UPDATE SET used=dao.farm_labor.used+$3
-         WHERE dao.farm_labor.used <= $4-$3"
+        "INSERT INTO dao.farm_labor AS l(character_id,day_number,used) VALUES ($1,$2,$3)
+         ON CONFLICT(character_id,day_number) DO UPDATE SET used=l.used+$3
+         WHERE l.used <= $4-$3"
     ).bind(id).bind(day_number(now)).bind(ACTION_LABOR).bind(DAILY_LABOR)
         .execute(&mut **tx).await?.rows_affected();
     if n==1 {Ok(())} else {Err(StorageError::LaborExhausted)}
