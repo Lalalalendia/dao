@@ -2,6 +2,7 @@ use serde::Serialize;
 
 pub mod world;
 pub mod farm;
+pub mod inventory;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;
@@ -43,10 +44,10 @@ pub const STARTER_ITEMS: [ItemGrant; 12] = [
     ItemGrant { code: "herb", quantity: 3, shelf_seconds: CROPS[1].shelf_seconds },
     ItemGrant { code: "wheat", quantity: 5, shelf_seconds: CROPS[2].shelf_seconds },
     ItemGrant { code: "bamboo", quantity: 2, shelf_seconds: CROPS[3].shelf_seconds },
-    ItemGrant { code: "rice_seed", quantity: 6, shelf_seconds: 15_552_000 },
-    ItemGrant { code: "herb_seed", quantity: 4, shelf_seconds: 15_552_000 },
-    ItemGrant { code: "wheat_seed", quantity: 4, shelf_seconds: 15_552_000 },
-    ItemGrant { code: "bamboo_seed", quantity: 3, shelf_seconds: 15_552_000 },
+    ItemGrant { code: "rice_seed", quantity: 6, shelf_seconds: inventory::SEED_SHELF_SECONDS },
+    ItemGrant { code: "herb_seed", quantity: 4, shelf_seconds: inventory::SEED_SHELF_SECONDS },
+    ItemGrant { code: "wheat_seed", quantity: 4, shelf_seconds: inventory::SEED_SHELF_SECONDS },
+    ItemGrant { code: "bamboo_seed", quantity: 3, shelf_seconds: inventory::SEED_SHELF_SECONDS },
     ItemGrant { code: "ore", quantity: 2, shelf_seconds: 0 },
     ItemGrant { code: "wood", quantity: 3, shelf_seconds: 0 },
     ItemGrant { code: "pill", quantity: 1, shelf_seconds: 3_888_000 },

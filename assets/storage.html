@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DAO — Склад и семена</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px);margin:12px 0}
+h2{font-size:19px;margin:0 0 12px}section{border:1px solid #495a4d;background:#23352b;border-radius:12px;padding:16px;margin-top:12px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;gap:5px}
+button,input,select{font:inherit;border:1px solid #6b826b;border-radius:7px;padding:8px 11px}input,select{background:#192a21;color:#fff;min-width:0}input[type=password]{width:min(230px,100%)}input[type=number]{width:90px}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffdc7f;outline-offset:2px}
+.muted{color:#b6c3b4;font-size:13px}.bad{color:#ffc7ab}#status{min-height:1.6em}
+.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #435346}th{font-size:13px;color:#c1d0bc}td{white-space:nowrap}td.num,th.num{text-align:right}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.item{padding:10px;background:#1b2b21;border-radius:7px}
+.item strong{display:block;font-size:18px}.summary small{display:block;color:#b6c3b4}
+</style></head><body><main>
+<nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a></nav>
+<h1>Склад и семена</h1><p class="muted">Свежие и просроченные партии хранятся отдельно в учёте. Просроченное нельзя использовать.</p>
+<section><div class="controls"><label>Локальный токен<input id="token" type="password" autocomplete="off"></label>
+<button id="connect" type="button">Открыть склад</button><button id="refresh" type="button">Обновить</button><button id="retry" type="button" hidden>Повторить запрос</button></div>
+<p id="status" role="status" aria-live="polite">Введите локальный токен.</p></section>
+<section><h2>Остатки</h2><p id="labor" class="muted">Труд: —</p><div id="summary" class="summary"></div></section>
+<section><h2>Воспроизводство семян</h2><form id="recipe" class="controls">
+<label>Культура<select id="crop"><option value="rice">Духовный рис</option><option value="herb">Целебная трава</option><option value="wheat">Пшеница</option><option value="bamboo">Бамбук</option></select></label>
+<label>Повторов<input id="runs" type="number" min="1" max="10" value="1" required></label>
+<button id="make" disabled>Получить семена</button></form>
+<p id="preview" class="muted"></p><small>5 единиц свежего урожая → 4 новых семени; 1 очко труда. Новые семена хранятся 180 суток.</small></section>
+<section><h2>Партии</h2><div class="controls"><button id="discard" type="button" disabled>Утилизировать просроченное</button>
+<button id="first" type="button" disabled>Первая страница</button><button id="next" type="button" disabled>Следующая</button></div>
+<p class="muted">До 100 партий на странице и за одну операцию утилизации. Сначала расходуются партии с ближайшим сроком годности.</p>
+<div class="tablewrap"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th>Создано</th><th>Годен до</th><th>Статус</th></tr></thead><tbody id="batches"></tbody></table></div></section>
+<section><h2>Журнал движения</h2><div class="controls"><button id="journal" type="button" disabled>Открыть журнал</button><button id="jnext" type="button" disabled>Следующая</button></div><p class="muted">Поступления и списания по каждой партии.</p>
+<div class="tablewrap"><table><thead><tr><th>Дата</th><th>Товар</th><th class="num">Изменение</th><th>Операция</th><th>Партия</th></tr></thead><tbody id="movements"></tbody></table></div></section>
+</main><script>
+"use strict";
+const $=id=>document.getElementById(id);
+const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
+const kinds={opening:"Начальный остаток",starter_grant:"Стартовый запас",harvest:"Урожай",plant_seed:"Посев",seed_input:"Переработка",seed_output:"Новые семена",spoilage:"Порча"};
+let token="",snapshot=null,journal=null,busy=false,pending=null;
+function status(s,bad=false){$("status").textContent=s;$("status").classList.toggle("bad",bad);}
+function el(tag,txt,cls){const node=document.createElement(tag);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node;}
+function date(value){return value===null?"Без срока":new Date(value*1000).toLocaleString("ru-RU",{timeZone:"UTC",dateStyle:"short",timeStyle:"short"})+" UTC";}
+async function api(path,body){
+ const headers={Authorization:"Bearer "+token};
+ if(body)headers["Content-Type"]="application/json";
+ const r=await fetch(path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ if(!r.ok){const e=Error(r.status===401?"Неверный токен":r.status===404?"Сначала создайте персонажа.":(await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();
+}
+function row(values){const tr=el("tr");for(const [v,c] of values)tr.append(el("td",String(v),c));return tr;}
+function controls(){
+ const runs=Number($("runs").value),valid=Number.isInteger(runs)&&runs>=1&&runs<=10;
+ const stock=snapshot?.stock.find(x=>x.item_code===$("crop").value)?.usable_units||0;
+ const left=snapshot?snapshot.labor_limit-snapshot.labor_used:0;
+ $("preview").textContent=valid?"Расход: "+5*runs+" ед. → "+4*runs+" семян; труд: "+runs+". Доступно урожая: "+stock+".":"Укажите от 1 до 10 повторов.";
+ const block=busy||!snapshot||!!pending;
+ $("make").disabled=block||!valid||stock<5*runs||left<runs;
+ $("discard").disabled=block||!snapshot.stock.some(s=>s.expired_units>0);
+ $("first").disabled=busy||!snapshot;$("next").disabled=busy||!snapshot?.next_after_id;
+ $("journal").disabled=busy||!snapshot;$("jnext").disabled=busy||!journal?.next_after_id;
+ $("retry").hidden=!pending;$("retry").disabled=busy;
+ $("connect").disabled=busy;$("refresh").disabled=busy;
+}
+function render(){
+ if(snapshot){
+  $("labor").textContent="Труд: "+(snapshot.labor_limit-snapshot.labor_used)+" / "+snapshot.labor_limit;
+  $("summary").replaceChildren(...snapshot.stock.map(s=>{
+   const item=el("div",undefined,"item");item.append(el("span",names[s.item_code]||s.item_code),el("strong",String(s.usable_units)),el("small",s.expired_units?"Просрочено: "+s.expired_units:"Нет просроченного",s.expired_units?"bad":""));return item;
+  }));
+  $("batches").replaceChildren(...snapshot.batches.map(b=>row([[names[b.item_code]||b.item_code],[b.quantity,"num"],[date(b.created_at)],[date(b.expires_at)],[b.expired?"Просрочено":"Доступно",b.expired?"bad":""]])));
+ }
+ if(journal)$("movements").replaceChildren(...journal.movements.map(m=>row([[date(m.occurred_at)],[names[m.item_code]||m.item_code],[(m.delta>0?"+":"")+m.delta,"num"],[kinds[m.kind]||m.kind],[m.batch_id]])));
+ controls();
+}
+async function load(after=0){snapshot=await api("/api/v1/storage?after_id="+after);render();}
+async function loadJournal(after=0){journal=await api("/api/v1/storage/ledger?after_id="+after);render();}
+async function task(fn){if(busy)return;busy=true;controls();try{await fn();}catch(e){status(e.message,true);}finally{busy=false;render();}}
+function setToken(){
+ const input=$("token").value;$("token").value="";
+ if(input&&input!==token){token=input;snapshot=null;journal=null;pending=null;$("summary").replaceChildren();$("batches").replaceChildren();$("movements").replaceChildren();$("labor").textContent="Труд: —";}
+ if(!token)throw Error("Введите локальный токен.");
+}
+async function open(){await task(async()=>{setToken();await load();status(pending?"Есть неподтверждённая операция. Повторите её.":"Склад обновлён.");});}
+function execute(){return task(async()=>{
+ if(!pending)return;
+ try{
+  const result=await api("/api/v1/storage/command",pending);pending=null;
+  status(result.kind==="make_seeds"?"Получено "+result.output_units+" семян.":"Списано "+result.discarded_units+" ед. из "+result.discarded_batches+" партий.");
+  await load();if(journal)await loadJournal();
+ }catch(e){if(e.status>=400&&e.status<500){pending=null;try{await load();}catch{}}status(e.message+(pending?" · Повторите тот же запрос.":""),true);}
+ });}
+function send(action){if(busy||pending||!snapshot)return;pending={request_id:crypto.randomUUID(),action};execute();}
+$("connect").onclick=open;$("refresh").onclick=open;$("retry").onclick=execute;
+$("crop").onchange=controls;$("runs").oninput=controls;
+$("recipe").onsubmit=e=>{e.preventDefault();if(!$("make").disabled)send({kind:"make_seeds",crop:$("crop").value,runs:Number($("runs").value)});};
+$("discard").onclick=()=>send({kind:"discard_expired"});
+$("first").onclick=()=>task(()=>load());$("next").onclick=()=>task(()=>load(snapshot.next_after_id));
+$("journal").onclick=()=>task(()=>loadJournal());$("jnext").onclick=()=>task(()=>loadJournal(journal.next_after_id));
+controls();
+</script></body></html>

@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 pub mod farm;
+pub mod inventory;
 
 /// Authentication adapter creates this value after verifying an identity.
 /// No HTTP request may deserialize or choose its own subject.

@@ -1,4 +1,4 @@
-use super::{Storage, StorageError};
+use super::{inventory::{self, Journal}, Storage, StorageError};
 use dao_contracts::{
     farm::{FarmAction, FarmCommand, FarmReceipt, FarmView, PlantingView, PlotView, StockView},
     Subject,
@@ -37,12 +37,12 @@ impl Active {
     }
 }
 
-async fn now(tx: &mut Tx<'_>) -> Result<i64, StorageError> {
+pub(super) async fn now(tx: &mut Tx<'_>) -> Result<i64, StorageError> {
     Ok(sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
         .fetch_one(&mut **tx).await?)
 }
 
-async fn actor(tx: &mut Tx<'_>, subject: &Subject, lock: bool) -> Result<i64, StorageError> {
+pub(super) async fn actor(tx: &mut Tx<'_>, subject: &Subject, lock: bool) -> Result<i64, StorageError> {
     let query = if lock {
         "SELECT id FROM dao.characters WHERE subject=$1 FOR UPDATE"
     } else {
@@ -112,8 +112,14 @@ impl Storage {
                 if active.is_some() { return Err(StorageError::PlotOccupied); }
                 let spec = crop(code).ok_or(StorageError::InvalidCommand)?;
                 let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
-                spend_labor(&mut tx, id, now).await?;
-                let batch = consume_seed(&mut tx, id, spec.seed_code, now).await?;
+                spend_labor(&mut tx, id, now, ACTION_LABOR).await?;
+                let used = inventory::consume(&mut tx, id, spec.seed_code, 1,
+                    Journal { kind: "plant_seed", reference: &cmd.request_id, at: now })
+                    .await.map_err(|e| match e {
+                        StorageError::InsufficientStock => StorageError::NoSeed,
+                        other => other,
+                    })?;
+                let batch = used.first().ok_or(StorageError::InventoryInvariant)?.0;
                 let planting_id: i64 = sqlx::query_scalar(
                     "INSERT INTO dao.plantings(plot_id,crop_code,planted_at,mature_at,expires_at,yield_units,shelf_seconds)
                      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id"
@@ -129,14 +135,13 @@ impl Storage {
                     CropState::Spoiled => return Err(StorageError::CropSpoiled),
                     _ => return Err(StorageError::CropNotReady),
                 }
-                spend_labor(&mut tx,id,now).await?;
+                spend_labor(&mut tx,id,now,ACTION_LABOR).await?;
                 let expires_at = p.mature_at.checked_add(p.shelf_seconds).ok_or(StorageError::InvalidCommand)?;
                 // Age begins at maturity, not at the delayed harvest.
-                let batch: i64 = sqlx::query_scalar(
-                    "INSERT INTO dao.inventory_batches(character_id,item_code,quantity,created_at,expires_at,origin)
-                     VALUES ($1,$2,$3,to_timestamp($4::bigint),to_timestamp($5::bigint),$6) RETURNING id"
-                ).bind(id).bind(&p.crop).bind(p.yield_units).bind(p.mature_at).bind(expires_at)
-                    .bind(format!("harvest:{}",p.id)).fetch_one(&mut *tx).await?;
+                let origin = format!("harvest:{}", p.id);
+                let batch = inventory::create_batch(&mut tx, id, &p.crop, p.yield_units,
+                    p.mature_at, Some(expires_at), &origin,
+                    Journal { kind: "harvest", reference: &cmd.request_id, at: now }).await?;
                 close(&mut tx,p.id,"harvested",now).await?;
                 (p.id,"harvest",p.crop.clone(),p.crop,p.yield_units,Some(batch))
             }
@@ -197,28 +202,15 @@ fn matching(active: Option<Active>, planting_id: i64) -> Result<Active,StorageEr
     active.filter(|p|p.id==planting_id).ok_or(StorageError::PlantingMismatch)
 }
 
-async fn spend_labor(tx:&mut Tx<'_>, id:i64, now:i64)->Result<(),StorageError> {
+pub(super) async fn spend_labor(tx:&mut Tx<'_>, id:i64, now:i64, cost:i32)->Result<(),StorageError> {
+    if !(1..=DAILY_LABOR).contains(&cost) { return Err(StorageError::InvalidCommand); }
     let n=sqlx::query(
         "INSERT INTO dao.farm_labor AS l(character_id,day_number,used) VALUES ($1,$2,$3)
          ON CONFLICT(character_id,day_number) DO UPDATE SET used=l.used+$3
          WHERE l.used <= $4-$3"
-    ).bind(id).bind(day_number(now)).bind(ACTION_LABOR).bind(DAILY_LABOR)
+    ).bind(id).bind(day_number(now)).bind(cost).bind(DAILY_LABOR)
         .execute(&mut **tx).await?.rows_affected();
     if n==1 {Ok(())} else {Err(StorageError::LaborExhausted)}
-}
-
-async fn consume_seed(tx:&mut Tx<'_>, id:i64, code:&str, now:i64)->Result<i64,StorageError> {
-    let (batch,quantity)=sqlx::query_as::<_, (i64,i32)>(
-        "SELECT id,quantity FROM dao.inventory_batches WHERE character_id=$1 AND item_code=$2
-         AND (expires_at IS NULL OR expires_at>to_timestamp($3::bigint))
-         ORDER BY expires_at NULLS LAST,id LIMIT 1 FOR UPDATE"
-    ).bind(id).bind(code).bind(now).fetch_optional(&mut **tx).await?.ok_or(StorageError::NoSeed)?;
-    if quantity==1 {
-        sqlx::query("DELETE FROM dao.inventory_batches WHERE id=$1").bind(batch).execute(&mut **tx).await?;
-    } else {
-        sqlx::query("UPDATE dao.inventory_batches SET quantity=quantity-1 WHERE id=$1").bind(batch).execute(&mut **tx).await?;
-    }
-    Ok(batch)
 }
 
 async fn close(tx:&mut Tx<'_>, id:i64, status:&str, now:i64)->Result<(),StorageError> {

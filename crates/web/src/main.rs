@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod world;
 mod farm;
+mod inventory;
 
 #[derive(Clone)]
 struct AppState {
@@ -47,6 +48,10 @@ async fn main() {
         .route("/", get(index))
         .route("/world", get(world::page))
         .route("/farm", get(farm::page))
+        .route("/storage", get(inventory::page))
+        .route("/api/v1/storage", get(inventory::view))
+        .route("/api/v1/storage/ledger", get(inventory::ledger))
+        .route("/api/v1/storage/command", axum::routing::post(inventory::command))
         .route("/api/v1/farm", get(farm::view))
         .route("/api/v1/farm/command", axum::routing::post(farm::command))
         .route("/api/v1/world/tiles", get(world::tiles))
@@ -105,6 +110,7 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CropNotSpoiled => (StatusCode::CONFLICT, "crop not spoiled").into_response(),
         StorageError::NoSeed => (StatusCode::CONFLICT, "no usable seed").into_response(),
         StorageError::LaborExhausted => (StatusCode::CONFLICT, "daily labor exhausted").into_response(),
+        StorageError::InsufficientStock => (StatusCode::CONFLICT, "insufficient fresh stock").into_response(),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "storage unavailable").into_response(),
     }
 }
