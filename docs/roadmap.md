@@ -1,0 +1,20 @@
+# DAO roadmap
+
+Status: implementation in independent repository, foundation candidate; acceptance requires CI on exact commit. No TOR integration yet.
+
+| Package | Scope | Acceptance |
+|---|---|---|
+| DAO-FOUNDATION-01 | Workspace, database, local API, starter reserve/grant, time rules, CI | Real PostgreSQL, concurrent grant once, restart, unauthorized request and reserve exhaustion tests |
+| DAO-WORLD-01 | Seven regions, physical tiles, protected four-plot estate, finite reserve land | Unique land claims, visible map, concurrent ownership tests |
+| DAO-FARM-01 | Four crops, timestamp-based planting, harvest, expired crops, daily labor | Atomic seed consumption, harvest once, expiry and restart tests |
+| DAO-STORAGE-01 | Batches, FIFO, seed reproduction 5:4, spoilage audit | No duplicate goods, expiry retained, source/sink ledger |
+| DAO-MARKET-01 | Finite NPC offers, money/stock reservation, 5% commission, shipping | No self trade, double spend, negative balances or expiry reset |
+| DAO-NPC-01 | 14 producers, six-hour schedule, demand-aware production | Solo and 10-player scenarios, no infinite goods or funds |
+| DAO-CULT-01 | Recipes, six stages, voluntary accelerated growth, professions | Resource sinks, side skills 60% candidate, measured progression |
+| DAO-DISASTER-01 | Warnings, combinations, recovery, limited reserves | Crisis replays, no catastrophic loss of starter plots |
+| DAO-TITLE-01 | Hidden titles, three active slots, global leaderboard | No duplicate award or money-transfer ranking points |
+| DAO-SECT-01 | Shared treasury, rotating stocks, paid tasks, land lease/transfer | Accounting, access rules, no mandatory work |
+| DAO-PLAYTEST-01 | Browser UX, manual human playtest, simulation parity | Real user feedback, 1/10/100/1000 agent runs, profiling |
+| DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
+
+MVP: WORLD/FARM/STORAGE/MARKET/NPC plus modest cultivation. Land trading, sects, advanced contracts, credit, insurance, PvP and monetization are not launch blockers. Keep one world and no seasonal wipe; no permanent connection required. Balance is provisional until human testing.

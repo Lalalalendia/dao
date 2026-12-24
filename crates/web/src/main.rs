@@ -1,0 +1,126 @@
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use dao_contracts::Subject;
+use dao_engine::{CropSpec, CROPS, NPC_TARGET, REGIONS, STARTER_BALANCE_MINOR, STARTER_PLOTS};
+use dao_storage::{Storage, StorageError};
+use serde::Serialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone)]
+struct AppState {
+    store: Storage,
+    token: String,
+}
+
+#[derive(Serialize)]
+struct Rules {
+    server_unix_seconds: u64,
+    regions: [&'static str; 7],
+    crops: [CropSpec; 4],
+    starter_balance_minor: i64,
+    starter_plots: i32,
+    planned_npcs: u32,
+}
+
+#[tokio::main]
+async fn main() {
+    let url = std::env::var("DAO_DATABASE_URL").expect("DAO_DATABASE_URL required");
+    let token = std::env::var("DAO_DEV_TOKEN").expect("DAO_DEV_TOKEN required");
+    assert!(
+        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+        "DAO_DEV_TOKEN must be at least 32 non-space ASCII characters"
+    );
+    let port: u16 = std::env::var("DAO_PORT")
+        .unwrap_or_else(|_| "8080".into())
+        .parse()
+        .expect("invalid DAO_PORT");
+    let store = Storage::connect(&url).await.expect("database unavailable or migration failed");
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(ready))
+        .route("/api/v1/rules", get(rules))
+        .route("/api/v1/character", get(character).post(provision))
+        .with_state(AppState { store, token });
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    eprintln!("DAO development only: http://127.0.0.1:{port}");
+    axum::serve(listener, app).await.unwrap();
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../../../assets/foundation.html"))
+}
+
+async fn ready(State(s): State<AppState>) -> StatusCode {
+    if s.store.ready().await.is_ok() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+async fn rules() -> Json<Rules> {
+    Json(Rules {
+        server_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+        regions: REGIONS,
+        crops: CROPS,
+        starter_balance_minor: STARTER_BALANCE_MINOR,
+        starter_plots: STARTER_PLOTS,
+        planned_npcs: NPC_TARGET,
+    })
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let expected = format!("Bearer {token}");
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) == Some(expected.as_str())
+}
+
+fn storage_error(error: StorageError) -> Response {
+    match error {
+        StorageError::ReserveExhausted => (StatusCode::CONFLICT, "starter reserve exhausted").into_response(),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "storage unavailable").into_response(),
+    }
+}
+
+async fn character(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &s.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.store.character(&Subject::local_demo()).await {
+        Ok(Some(c)) => Json(c).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+async fn provision(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &s.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Ignore any client identity or timestamps. This is a fixed local subject.
+    match s.store.provision(&Subject::local_demo()).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_is_required() {
+        let mut headers = HeaderMap::new();
+        assert!(!authorized(&headers, "secret"));
+        headers.insert(header::AUTHORIZATION, "Bearer other".parse().unwrap());
+        assert!(!authorized(&headers, "secret"));
+        headers.insert(header::AUTHORIZATION, "Bearer secret".parse().unwrap());
+        assert!(authorized(&headers, "secret"));
+    }
+}

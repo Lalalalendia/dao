@@ -1,0 +1,13 @@
+[package]
+name = "dao-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dao-contracts.workspace = true
+dao-engine.workspace = true
+dao-storage.workspace = true
+serde.workspace = true
+tokio.workspace = true
+axum.workspace = true

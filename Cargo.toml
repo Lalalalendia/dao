@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/contracts", "crates/engine", "crates/storage", "crates/web", "crates/simulation"]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+dao-contracts = { path = "crates/contracts" }
+dao-engine = { path = "crates/engine" }
+dao-storage = { path = "crates/storage" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+axum = "0.8"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }

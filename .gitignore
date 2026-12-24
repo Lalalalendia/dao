@@ -1,0 +1,11 @@
+/target/
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+*.csv
+*.sqlite
+*.db
+.idea/
+.vscode/

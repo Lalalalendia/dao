@@ -1,0 +1,66 @@
+name: DAO CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dao-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_test
+      DAO_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_test
+      DAO_DEV_TOKEN: dao-ci-only-token-not-for-production-12345
+      DAO_PORT: "8080"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo test --workspace
+      - run: cargo test -p dao-storage --test postgres -- --ignored
+      - run: cargo run -p dao-simulation
+      - run: cargo build -p dao-web
+      - name: HTTP smoke and local identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/dao-web > /tmp/dao-ci.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/dao-ci.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/readyz
+          curl -fsS http://127.0.0.1:8080/api/v1/rules > /tmp/rules.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/api/v1/character)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer bad' http://127.0.0.1:8080/api/v1/character)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character)" = 404
+          curl -fsS -X POST -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character > /tmp/first.json
+          curl -fsS -X POST -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character > /tmp/second.json
+          curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character > /tmp/read.json
+          python3 -c 'import json; a,b,c=[json.load(open("/tmp/"+x+".json")) for x in ("first","second","read")]; assert a==b==c; assert (a["balance_minor"],a["plots"],a["fresh_seed_units"])==(10000,4,17); r=json.load(open("/tmp/rules.json")); assert len(r["regions"])==7 and len(r["crops"])==4'
