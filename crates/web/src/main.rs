@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod world;
 mod farm;
 mod inventory;
+mod market;
 
 #[derive(Clone)]
 struct AppState {
@@ -49,6 +50,10 @@ async fn main() {
         .route("/world", get(world::page))
         .route("/farm", get(farm::page))
         .route("/storage", get(inventory::page))
+        .route("/market", get(market::page))
+        .route("/api/v1/market", get(market::view))
+        .route("/api/v1/market/trades", get(market::trades))
+        .route("/api/v1/market/command", axum::routing::post(market::command))
         .route("/api/v1/storage", get(inventory::view))
         .route("/api/v1/storage/ledger", get(inventory::ledger))
         .route("/api/v1/storage/command", axum::routing::post(inventory::command))
@@ -111,6 +116,11 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::NoSeed => (StatusCode::CONFLICT, "no usable seed").into_response(),
         StorageError::LaborExhausted => (StatusCode::CONFLICT, "daily labor exhausted").into_response(),
         StorageError::InsufficientStock => (StatusCode::CONFLICT, "insufficient fresh stock").into_response(),
+        StorageError::InsufficientMoney => (StatusCode::CONFLICT, "insufficient available money").into_response(),
+        StorageError::OrderMissing => (StatusCode::NOT_FOUND, "order not found").into_response(),
+        StorageError::OrderClosed => (StatusCode::CONFLICT, "order closed").into_response(),
+        StorageError::OrderExpired => (StatusCode::CONFLICT, "order expired; cancel to release reserve").into_response(),
+        StorageError::OrderLimit => (StatusCode::CONFLICT, "open order limit reached").into_response(),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "storage unavailable").into_response(),
     }
 }

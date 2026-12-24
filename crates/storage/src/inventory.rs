@@ -20,7 +20,7 @@ pub(super) struct Journal<'a> {
     pub at: i64,
 }
 
-async fn record(tx:&mut Tx<'_>,id:i64,batch:i64,code:&str,delta:i32,j:Journal<'_>)->Result<(),StorageError> {
+pub(super) async fn record(tx:&mut Tx<'_>,id:i64,batch:i64,code:&str,delta:i32,j:Journal<'_>)->Result<(),StorageError> {
     sqlx::query("INSERT INTO dao.inventory_movements(character_id,batch_id,item_code,delta,kind,operation_id,occurred_at)
                  VALUES($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(batch).bind(code).bind(delta).bind(j.kind).bind(j.reference).bind(j.at)
@@ -47,19 +47,19 @@ pub(super) async fn create_batch(tx:&mut Tx<'_>,id:i64,code:&str,quantity:i32,cr
 pub(super) async fn consume(tx:&mut Tx<'_>,id:i64,code:&str,units:i32,j:Journal<'_>)
     ->Result<Vec<(i64,i32)>,StorageError> {
     if !(1..=1000).contains(&units) {return Err(StorageError::InvalidCommand);}
-    let rows=sqlx::query_as::<_,(i64,i32)>(
-        "SELECT id,quantity FROM dao.inventory_batches WHERE character_id=$1 AND item_code=$2
+    let rows=sqlx::query_as::<_,(i64,i32,i32)>(
+        "SELECT id,quantity,reserved_units FROM dao.inventory_batches WHERE character_id=$1 AND item_code=$2 AND quantity>reserved_units
          AND (expires_at IS NULL OR expires_at>to_timestamp($3::bigint))
          ORDER BY expires_at NULLS LAST,id LIMIT $4 FOR UPDATE"
     ).bind(id).bind(code).bind(j.at).bind(i64::from(units)).fetch_all(&mut **tx).await?;
-    if rows.iter().map(|(_,q)|i64::from(*q)).sum::<i64>()<i64::from(units) {
+    if rows.iter().map(|(_,q,r)|i64::from(*q-*r)).sum::<i64>()<i64::from(units) {
         return Err(StorageError::InsufficientStock);
     }
     let mut left=units;
     let mut consumed=Vec::new();
-    for (batch,quantity) in rows {
+    for (batch,quantity,reserved) in rows {
         if left==0 {break;}
-        let take=left.min(quantity);
+        let take=left.min(quantity-reserved);
         remove(tx,id,batch,code,quantity,take,j).await?;
         consumed.push((batch,take));
         left-=take;
@@ -67,7 +67,7 @@ pub(super) async fn consume(tx:&mut Tx<'_>,id:i64,code:&str,units:i32,j:Journal<
     Ok(consumed)
 }
 
-async fn remove(tx:&mut Tx<'_>,id:i64,batch:i64,code:&str,before:i32,take:i32,j:Journal<'_>)->Result<(),StorageError> {
+pub(super) async fn remove(tx:&mut Tx<'_>,id:i64,batch:i64,code:&str,before:i32,take:i32,j:Journal<'_>)->Result<(),StorageError> {
     if take<=0 || take>before {return Err(StorageError::InventoryInvariant);}
     let result=if take==before {
         sqlx::query("DELETE FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 AND item_code=$3 AND quantity=$4")
@@ -82,16 +82,17 @@ async fn remove(tx:&mut Tx<'_>,id:i64,batch:i64,code:&str,before:i32,take:i32,j:
 }
 
 async fn discard(tx:&mut Tx<'_>,id:i64,j:Journal<'_>)->Result<(i32,i64),StorageError> {
-    let rows=sqlx::query_as::<_,(i64,String,i32)>(
-        "SELECT id,item_code,quantity FROM dao.inventory_batches
-         WHERE character_id=$1 AND expires_at<=to_timestamp($2::bigint)
+    let rows=sqlx::query_as::<_,(i64,String,i32,i32)>(
+        "SELECT id,item_code,quantity,reserved_units FROM dao.inventory_batches
+         WHERE character_id=$1 AND quantity>reserved_units AND expires_at<=to_timestamp($2::bigint)
          ORDER BY expires_at,id LIMIT $3 FOR UPDATE"
     ).bind(id).bind(j.at).bind(DISCARD_BATCH_LIMIT).fetch_all(&mut **tx).await?;
     let count=rows.len() as i32;
     let mut total=0_i64;
-    for (batch,code,quantity) in rows {
-        remove(tx,id,batch,&code,quantity,quantity,j).await?;
-        total+=i64::from(quantity);
+    for (batch,code,quantity,reserved) in rows {
+        let free=quantity-reserved;
+        remove(tx,id,batch,&code,quantity,free,j).await?;
+        total+=i64::from(free);
     }
     Ok((count,total))
 }
@@ -164,21 +165,22 @@ impl Storage {
         let at=now(&mut tx).await?;
         let labor_used:i32=sqlx::query_scalar("SELECT used FROM dao.farm_labor WHERE character_id=$1 AND day_number=$2")
             .bind(id).bind(day_number(at)).fetch_optional(&mut *tx).await?.unwrap_or(0);
-        let stock=sqlx::query_as::<_,(String,i64,i64)>(
+        let stock=sqlx::query_as::<_,(String,i64,i64,i64)>(
             "SELECT item_code,
-             COALESCE(sum(quantity) FILTER(WHERE expires_at IS NULL OR expires_at>to_timestamp($2::bigint)),0),
-             COALESCE(sum(quantity) FILTER(WHERE expires_at<=to_timestamp($2::bigint)),0)
+             COALESCE(sum(quantity-reserved_units) FILTER(WHERE expires_at IS NULL OR expires_at>to_timestamp($2::bigint)),0),
+             COALESCE(sum(quantity-reserved_units) FILTER(WHERE expires_at<=to_timestamp($2::bigint)),0),
+             COALESCE(sum(reserved_units),0)
              FROM dao.inventory_batches WHERE character_id=$1 GROUP BY item_code ORDER BY item_code"
         ).bind(id).bind(at).fetch_all(&mut *tx).await?.into_iter()
-            .map(|(item_code,usable_units,expired_units)|ItemBalance{item_code,usable_units,expired_units}).collect();
-        let mut batches=sqlx::query_as::<_,(i64,String,i32,i64,Option<i64>,String,bool)>(
+            .map(|(item_code,usable_units,expired_units,reserved_units)|ItemBalance{item_code,usable_units,expired_units,reserved_units}).collect();
+        let mut batches=sqlx::query_as::<_,(i64,String,i32,i64,Option<i64>,String,bool,i32)>(
             "SELECT id,item_code,quantity,floor(extract(epoch FROM created_at))::bigint,
              ceil(extract(epoch FROM expires_at))::bigint,origin,
-             COALESCE(expires_at<=to_timestamp($2::bigint),false)
+             COALESCE(expires_at<=to_timestamp($2::bigint),false),reserved_units
              FROM dao.inventory_batches WHERE character_id=$1 AND id>$3 ORDER BY id LIMIT $4"
         ).bind(id).bind(at).bind(after_id).bind(PAGE_SIZE+1).fetch_all(&mut *tx).await?.into_iter()
-            .map(|(batch_id,item_code,quantity,created_at,expires_at,origin,expired)|
-                BatchView{batch_id,item_code,quantity,created_at,expires_at,origin,expired})
+            .map(|(batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units)|
+                BatchView{batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units})
             .collect::<Vec<_>>();
         let has_next=batches.len()>PAGE_SIZE as usize;
         batches.truncate(PAGE_SIZE as usize);

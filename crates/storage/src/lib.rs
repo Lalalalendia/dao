@@ -5,6 +5,7 @@ use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
 mod world;
 mod farm;
 mod inventory;
+mod market;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -26,6 +27,12 @@ pub enum StorageError {
     LaborExhausted,
     InsufficientStock,
     InventoryInvariant,
+    InsufficientMoney,
+    OrderMissing,
+    OrderClosed,
+    OrderExpired,
+    OrderLimit,
+    MarketInvariant,
 }
 
 impl From<sqlx::Error> for StorageError {
@@ -108,7 +115,7 @@ impl Storage {
 
 const VIEW: &str = "SELECT c.id, c.region, w.balance_minor,
     (SELECT count(*) FROM dao.plots p WHERE p.character_id = c.id),
-    (SELECT COALESCE(sum(b.quantity), 0) FROM dao.inventory_batches b
+    (SELECT COALESCE(sum(b.quantity-b.reserved_units), 0) FROM dao.inventory_batches b
         WHERE b.character_id = c.id AND right(b.item_code, 5) = '_seed'
           AND (b.expires_at IS NULL OR b.expires_at > now()))
     FROM dao.characters c JOIN dao.wallets w ON w.character_id = c.id

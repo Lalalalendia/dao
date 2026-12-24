@@ -50,3 +50,13 @@ All API routes require the local bearer token; cursors are nonnegative numeric I
 {"request_id":"discard-expired-0001","action":{"kind":"discard_expired"}}
 ```
 Each recipe costs 5 fresh produce and one labor, outputs 4 new seeds with 180-day shelf life; 1–10 runs per command. Use earliest expiry first, then batch ID. A successful command is replayable by the same inventory request ID and action; a different action under that ID yields 409. Farm and inventory command ID namespaces are separate. A failed operation changes no stock or labor. Disposal is free, removes up to 100 expired lots and records every quantity; repeat with a **new** ID to remove more lots. No automatic cleanup worker yet. Expired goods are unusable even before disposal.
+
+## MARKET-01A development endpoints
+`GET /market` is the local browser page. Authenticated `GET /api/v1/market?item_code=rice` returns the character's regional book (up to 100 bids/asks each), free/escrow cash and all own open orders (including expired). `GET /api/v1/market/trades` returns up to 100 recent personal trades. `POST /api/v1/market/command` accepts:
+```json
+{"request_id":"market-buy-00000001","action":{"kind":"buy","item_code":"rice","quantity":4,"limit_minor":200}}
+{"request_id":"market-sell-0000001","action":{"kind":"sell","batch_id":123,"quantity":4,"limit_minor":180}}
+{"request_id":"market-cancel-00001","action":{"kind":"cancel","order_id":12}}
+{"request_id":"market-match-000001","action":{"kind":"match","order_id":12}}
+```
+Price is integer hundredths; 1–100000 minor units, quantity 1–1000, 32 open orders per character. Sale refers to a specific own batch; purchase reserves limit times quantity. Placement automatically matches up to 16 counterparties, or remains open. Match continues an own open order. Cancel releases the unfilled reserve, including expired orders. Successful commands replay exactly. Order lifetime at most 24 hours, shortened to sale lot expiry. Expired orders excluded from execution; no automatic cancellation yet. Errors 400 invalid command, 404 missing/inaccessible order, 409 insufficient cash/stock, expired/closed order, open-order limit or request conflict. Market command IDs are scoped separately from farm and storage. No cross-region matching or NPC market maker yet. UI local identity only.
