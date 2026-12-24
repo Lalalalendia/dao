@@ -245,53 +245,14 @@ async fn execute_book(tx:&mut Tx<'_>,id:i64,at:i64)->Result<(i32,i32),StorageErr
 }
 
 impl Storage {
-    pub async fn market_command(&self,subject:&Subject,cmd:&MarketCommand)->Result<MarketReceipt,StorageError>{
-        if !valid_request_id(&cmd.request_id){return Err(StorageError::InvalidCommand);}
-        let key=action_key(&cmd.action)?;
+    pub async fn market_command(&self, subject:&Subject, cmd:&MarketCommand)->Result<MarketReceipt,StorageError> {
         let mut tx=self.pool.begin().await?;
-        // Serialize regional exchange mutations with a single bounded lock in
-        // this first low-online version. Never hold it during network IO.
         sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *tx).await?;
         let me=actor(&mut tx,subject,true).await?;
-        let previous=sqlx::query_as::<_,(String,i64,String,i32,i32,i64)>(
-            "SELECT action_key,order_id,action,trades,filled_units,occurred_at FROM dao.market_commands
-             WHERE owner_id=$1 AND request_id=$2"
-        ).bind(me).bind(&cmd.request_id).fetch_optional(&mut *tx).await?;
-        if let Some((old,id,action,trades,filled_units,occurred_at))=previous{
-            if old!=key{return Err(StorageError::RequestConflict);}
-            tx.commit().await?;
-            return Ok(MarketReceipt{request_id:cmd.request_id.clone(),order_id:id,action,trades,filled_units,occurred_at});
-        }
         let at=now(&mut tx).await?;
-        let (id,action,trades,filled_units)=match &cmd.action{
-            MarketAction::Buy{..}|MarketAction::Sell{..}=>{
-                let region:String=sqlx::query_scalar("SELECT region FROM dao.characters WHERE id=$1")
-                    .bind(me).fetch_one(&mut *tx).await?;
-                let id=create_order(&mut tx,me,&region,&cmd.action,at).await?;
-                let (trades,units)=execute_book(&mut tx,id,at).await?;
-                (id,if matches!(&cmd.action,MarketAction::Buy{..}){"buy"}else{"sell"},trades,units)
-            }
-            MarketAction::Cancel{order_id}|MarketAction::Match{order_id}=>{
-                let o=order(&mut tx,*order_id).await?;
-                if o.owner_id!=me{return Err(StorageError::OrderMissing);}
-                if o.status!="open"{return Err(StorageError::OrderClosed);}
-                if matches!(&cmd.action,MarketAction::Cancel{..}){
-                    cancel(&mut tx,&o,at).await?;
-                    (o.id,"cancel",0,0)
-                }else{
-                    if o.expires_at<=at{return Err(StorageError::OrderExpired);}
-                    let (trades,units)=execute_book(&mut tx,o.id,at).await?;
-                    (o.id,"match",trades,units)
-                }
-            }
-        };
-        sqlx::query("INSERT INTO dao.market_commands(owner_id,request_id,action_key,order_id,action,trades,filled_units,occurred_at)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(me).bind(&cmd.request_id).bind(key).bind(id).bind(action).bind(trades).bind(filled_units).bind(at)
-            .execute(&mut *tx).await?;
+        let receipt=market_command_locked(&mut tx,me,cmd,at).await?;
         tx.commit().await?;
-        Ok(MarketReceipt{request_id:cmd.request_id.clone(),order_id:id,action:action.into(),
-            trades,filled_units,occurred_at:at})
+        Ok(receipt)
     }
 
     pub async fn market(&self,subject:&Subject,item:&str)->Result<MarketView,StorageError>{
@@ -397,4 +358,46 @@ impl Storage {
         Ok(rows.into_iter().map(|(trade_id,item_code,from_region,to_region,quantity,arrival_at,status)|
             ShipmentView{trade_id,item_code,from_region,to_region,quantity,arrival_at,status}).collect())
     }
+}
+
+/// Caller owns the character lock; market calls also own the market advisory lock.
+pub(super) async fn market_command_locked(tx:&mut Tx<'_>,me:i64,cmd:&MarketCommand,at:i64)->Result<MarketReceipt,StorageError>{
+        if !valid_request_id(&cmd.request_id){return Err(StorageError::InvalidCommand);}
+        let key=action_key(&cmd.action)?;
+        let previous=sqlx::query_as::<_,(String,i64,String,i32,i32,i64)>(
+            "SELECT action_key,order_id,action,trades,filled_units,occurred_at FROM dao.market_commands
+             WHERE owner_id=$1 AND request_id=$2"
+        ).bind(me).bind(&cmd.request_id).fetch_optional(&mut **tx).await?;
+        if let Some((old,id,action,trades,filled_units,occurred_at))=previous{
+            if old!=key{return Err(StorageError::RequestConflict);}
+            return Ok(MarketReceipt{request_id:cmd.request_id.clone(),order_id:id,action,trades,filled_units,occurred_at});
+        }
+        let (id,action,trades,filled_units)=match &cmd.action{
+            MarketAction::Buy{..}|MarketAction::Sell{..}=>{
+                let region:String=sqlx::query_scalar("SELECT region FROM dao.characters WHERE id=$1")
+                    .bind(me).fetch_one(&mut **tx).await?;
+                let id=create_order(tx,me,&region,&cmd.action,at).await?;
+                let (trades,units)=execute_book(tx,id,at).await?;
+                (id,if matches!(&cmd.action,MarketAction::Buy{..}){"buy"}else{"sell"},trades,units)
+            }
+            MarketAction::Cancel{order_id}|MarketAction::Match{order_id}=>{
+                let o=order(tx,*order_id).await?;
+                if o.owner_id!=me{return Err(StorageError::OrderMissing);}
+                if o.status!="open"{return Err(StorageError::OrderClosed);}
+                if matches!(&cmd.action,MarketAction::Cancel{..}){
+                    cancel(tx,&o,at).await?;
+                    (o.id,"cancel",0,0)
+                }else{
+                    if o.expires_at<=at{return Err(StorageError::OrderExpired);}
+                    let (trades,units)=execute_book(tx,o.id,at).await?;
+                    (o.id,"match",trades,units)
+                }
+            }
+        };
+        sqlx::query("INSERT INTO dao.market_commands(owner_id,request_id,action_key,order_id,action,trades,filled_units,occurred_at)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(me).bind(&cmd.request_id).bind(key).bind(id).bind(action).bind(trades).bind(filled_units).bind(at)
+            .execute(&mut **tx).await?;
+        Ok(MarketReceipt{request_id:cmd.request_id.clone(),order_id:id,action:action.into(),
+            trades,filled_units,occurred_at:at})
 }
