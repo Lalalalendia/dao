@@ -57,3 +57,8 @@ rice = next(x for x in call("/api/v1/storage")["stock"] if x["item_code"] == "ri
 assert (rice["usable_units"], rice["reserved_units"]) == (3, 0)
 assert call("/api/v1/market/trades") == []
 print("Market HTTP: auth, reserve/cancel, same-ID replay, self-trade denial and stock reservation verified")
+
+assert call("/api/v1/market/shipments", token=None, expected=401) is not None
+assert call("/api/v1/market/shipments") == []
+assert all(x["available_at"] is None for x in call("/api/v1/storage")["batches"])
+print("Logistics HTTP: private shipments and transit metadata verified")

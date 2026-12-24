@@ -46,6 +46,7 @@ jobs:
       - run: cargo test -p dao-storage --test farm -- --ignored
       - run: cargo test -p dao-storage --test inventory -- --ignored
       - run: cargo test -p dao-storage --test market -- --ignored
+      - run: cargo test -p dao-storage --test logistics -- --ignored
       - name: Create isolated upgrade database
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_upgrade_test'
       - run: cargo test -p dao-storage --test inventory_upgrade -- --ignored

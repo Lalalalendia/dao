@@ -137,12 +137,12 @@ async fn escrow_matching_replay_expiry_and_conservation(){
     assert!(matches!(store.market_command(&b,&cancel("market-foreign-order-01",ask.order_id)).await,Err(StorageError::OrderMissing)));
     assert!(matches!(store.market_command(&a,&sell(&sc.request_id,src,1,200)).await,Err(StorageError::RequestConflict)));
 
-    // A crossing own bid cannot execute; neither can a remote bid.
+    // A crossing own bid cannot execute; a remote bid below delivered ask cannot either.
     let own=issue(&store,&a,buy("market-own-bid-00000001","rice",1,300)).await;
     assert_eq!(own.trades,0);
-    let remote=issue(&store,&d,buy("market-remote-bid-0001","rice",2,300)).await;
+    let remote=issue(&store,&d,buy("market-remote-bid-0001","rice",2,205)).await;
     assert_eq!(remote.trades,0);
-    assert!(store.market(&d,"rice").await.unwrap().asks.is_empty());
+    assert_eq!(store.market(&d,"rice").await.unwrap().asks[0].effective_limit_minor,210);
     issue(&store,&a,cancel("market-own-cancel-0001",own.order_id)).await;
     issue(&store,&d,cancel("market-remote-cancel-01",remote.order_id)).await;
     assert_eq!(balance(&store,&a).await,10_000);

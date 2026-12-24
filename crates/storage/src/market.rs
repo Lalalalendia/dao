@@ -1,8 +1,8 @@
-//! Regional spot exchange. All matching commands acquire a database-wide
+//! World spot exchange and durable delivery. All matching commands acquire a database-wide
 //! market lock BEFORE character locks. No market mutation is done by a read.
 use super::{farm::{actor,now}, inventory::{self,Journal}, Storage,StorageError};
-use dao_contracts::{market::{MarketAction,MarketCommand,MarketReceipt,MarketView,OrderView,TradeView},Subject};
-use dao_engine::{farm::valid_request_id,market::{self,MAX_OPEN_ORDERS,ORDER_LIFETIME,MATCH_LIMIT}};
+use dao_contracts::{market::{MarketAction,MarketCommand,MarketReceipt,MarketView,OrderView,TradeView,ShipmentView},Subject};
+use dao_engine::{farm::{valid_request_id,day_number},market::{self,MAX_OPEN_ORDERS,ORDER_LIFETIME,MATCH_LIMIT}};
 use sqlx::{Postgres,Transaction};
 
 type Tx<'a> = Transaction<'a,Postgres>;
@@ -11,16 +11,20 @@ type Tx<'a> = Transaction<'a,Postgres>;
 struct Order {
     id:i64, owner_id:i64, region:String, side:String, item_code:String,
     batch_id:Option<i64>, limit_minor:i64, remaining:i32, reserved_minor:i64,
-    expires_at:i64,status:String,
+    expires_at:i64,status:String,worldwide:bool,
 }
 
 impl Order {
-    fn view(self,me:i64)->OrderView {
+    fn view(self,me:i64,region:&str)->OrderView {
+        let r=market::route(&self.region,region).expect("known regions");
+        let effective_limit_minor=if self.side=="buy" {self.limit_minor-r.freight_unit_minor}
+            else {self.limit_minor+r.freight_unit_minor};
         OrderView{order_id:self.id,side:self.side,item_code:self.item_code,region:self.region,
-            limit_minor:self.limit_minor,remaining:self.remaining,expires_at:self.expires_at,mine:self.owner_id==me}
+            limit_minor:self.limit_minor,remaining:self.remaining,expires_at:self.expires_at,mine:self.owner_id==me,worldwide:self.worldwide,
+            effective_limit_minor,freight_unit_minor:r.freight_unit_minor,travel_seconds:r.travel_seconds}
     }
 }
-const COLS:&str="id,owner_id,region,side,item_code,batch_id,limit_minor,remaining,reserved_minor,expires_at,status";
+const COLS:&str="id,owner_id,region,side,item_code,batch_id,limit_minor,remaining,reserved_minor,expires_at,status,worldwide";
 
 async fn order(tx:&mut Tx<'_>,id:i64)->Result<Order,StorageError>{
     sqlx::query_as::<_,Order>(&format!("SELECT {COLS} FROM dao.market_orders WHERE id=$1"))
@@ -72,7 +76,7 @@ async fn create_order(tx:&mut Tx<'_>,me:i64,region:&str,action:&MarketAction,at:
         MarketAction::Sell{batch_id,quantity,limit_minor}=>{
             let (item,free,expiry)=sqlx::query_as::<_,(String,i32,Option<i64>)>(
                 "SELECT item_code,quantity-reserved_units,ceil(extract(epoch FROM expires_at))::bigint
-                 FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 FOR UPDATE"
+                 FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 AND available_at IS NULL FOR UPDATE"
             ).bind(batch_id).bind(me).fetch_optional(&mut **tx).await?.ok_or(StorageError::InsufficientStock)?;
             if !market::valid_item(&item)||free<*quantity{return Err(StorageError::InsufficientStock);}
             let expires=deadline.min(expiry.unwrap_or(deadline));
@@ -85,8 +89,8 @@ async fn create_order(tx:&mut Tx<'_>,me:i64,region:&str,action:&MarketAction,at:
     };
     let id:i64=sqlx::query_scalar(
         "INSERT INTO dao.market_orders(owner_id,region,side,item_code,batch_id,limit_minor,initial_quantity,
-          remaining,reserved_minor,created_at,expires_at,status)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'open') RETURNING id"
+          remaining,reserved_minor,created_at,expires_at,status,worldwide)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'open',true) RETURNING id"
     ).bind(me).bind(region).bind(side).bind(item).bind(batch).bind(price).bind(quantity)
         .bind(reserve).bind(at).bind(expires).fetch_one(&mut **tx).await?;
     if reserve>0{
@@ -114,28 +118,56 @@ async fn cancel(tx:&mut Tx<'_>,o:&Order,at:i64)->Result<(),StorageError>{
 }
 
 async fn counterparty(tx:&mut Tx<'_>,o:&Order,at:i64)->Result<Option<Order>,StorageError>{
-    // Query only one executable candidate. Same owner is excluded. Price-time
-    // priority applies within each regional book and item.
-    let (side,cmp,sort)=if o.side=="buy"{("sell","<=","ASC")}else{("buy",">=","DESC")};
-    let q=format!("SELECT {COLS} FROM dao.market_orders
-        WHERE region=$1 AND item_code=$2 AND side=$3 AND owner_id<>$4
-          AND status='open' AND expires_at>$5 AND limit_minor {cmp} $6
-        ORDER BY limit_minor {sort},id ASC LIMIT 1");
-    Ok(sqlx::query_as::<_,Order>(&q).bind(&o.region).bind(&o.item_code).bind(side)
-        .bind(o.owner_id).bind(at).bind(o.limit_minor).fetch_optional(&mut **tx).await?)
+    // Adjust both sides to the delivery basis; exclude saturated lanes,
+    // old local-only orders, and lots that would expire before arrival.
+    let buying=o.side=="buy";
+    let side=if buying{"sell"}else{"buy"};
+    let q="SELECT o.* FROM dao.market_orders o
+      JOIN dao.market_routes r ON
+        r.from_region=CASE WHEN $1::bool THEN o.region ELSE $2 END
+        AND r.to_region=CASE WHEN $1::bool THEN $2 ELSE o.region END
+      LEFT JOIN dao.route_usage u ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$3
+      JOIN dao.inventory_batches b ON b.id=CASE WHEN $1::bool THEN o.batch_id ELSE $4 END
+      WHERE o.side=$5 AND o.item_code=$6 AND o.owner_id<>$7 AND o.status='open' AND o.expires_at>$8
+        AND (o.region=$2 OR (o.worldwide AND $9::bool))
+        AND COALESCE(u.used,0)<r.daily_capacity AND b.available_at IS NULL
+        AND (b.expires_at IS NULL OR b.expires_at>to_timestamp($8::bigint+r.travel_seconds))
+        AND CASE WHEN $1::bool THEN o.limit_minor+r.freight_unit_minor <= $10
+            ELSE o.limit_minor-r.freight_unit_minor >= $10 END
+      ORDER BY CASE WHEN $1::bool THEN o.limit_minor+r.freight_unit_minor
+                    ELSE -(o.limit_minor-r.freight_unit_minor) END,o.id LIMIT 1";
+    Ok(sqlx::query_as::<_,Order>(q).bind(buying).bind(&o.region).bind(day_number(at))
+        .bind(o.batch_id).bind(side).bind(&o.item_code).bind(o.owner_id).bind(at)
+        .bind(o.worldwide).bind(o.limit_minor).fetch_optional(&mut **tx).await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct Lane {freight_unit_minor:i64,travel_seconds:i64,available:i32}
+
+async fn lane(tx:&mut Tx<'_>,from:&str,to:&str,at:i64)->Result<Lane,StorageError>{
+    Ok(sqlx::query_as::<_,Lane>(
+      "SELECT r.freight_unit_minor,r.travel_seconds,r.daily_capacity-COALESCE(u.used,0) AS available
+       FROM dao.market_routes r LEFT JOIN dao.route_usage u
+         ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$3
+       WHERE r.from_region=$1 AND r.to_region=$2"
+    ).bind(from).bind(to).bind(day_number(at)).fetch_one(&mut **tx).await?)
 }
 
 async fn fill(tx:&mut Tx<'_>,buy:&Order,sell:&Order,at:i64)->Result<i32,StorageError>{
-    if buy.owner_id==sell.owner_id || buy.region!=sell.region || buy.item_code!=sell.item_code {
+    if buy.owner_id==sell.owner_id || buy.item_code!=sell.item_code ||
+        (buy.region!=sell.region && !(buy.worldwide&&sell.worldwide)) {
         return Err(StorageError::MarketInvariant);
     }
-    let quantity=buy.remaining.min(sell.remaining);
-    let price=market::cross(buy.limit_minor,sell.limit_minor,buy.id<sell.id)
+    let route=lane(tx,&sell.region,&buy.region,at).await?;
+    let quantity=buy.remaining.min(sell.remaining).min(route.available);
+    let arrival=at.checked_add(route.travel_seconds).ok_or(StorageError::MarketInvariant)?;
+    let freight=route.freight_unit_minor*i64::from(quantity);
+    let price=market::delivered_cross(buy.limit_minor,sell.limit_minor,route.freight_unit_minor,buy.id<sell.id)
         .ok_or(StorageError::MarketInvariant)?;
     let gross=market::value(price,quantity).ok_or(StorageError::MarketInvariant)?;
     let fee=market::commission(gross).ok_or(StorageError::MarketInvariant)?;
     let reserved=market::value(buy.limit_minor,quantity).ok_or(StorageError::MarketInvariant)?;
-    let refund=reserved-gross;
+    let refund=reserved-gross-freight;
     // The global market lock excludes other multi-actor market commands.
     // Farm and storage hold only one character lock, never the market lock.
     sqlx::query("SELECT id FROM dao.characters WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
@@ -143,26 +175,27 @@ async fn fill(tx:&mut Tx<'_>,buy:&Order,sell:&Order,at:i64)->Result<i32,StorageE
     let source=sell.batch_id.ok_or(StorageError::MarketInvariant)?;
     let (before,held,fresh)=sqlx::query_as::<_,(i32,i32,bool)>(
         "SELECT quantity,reserved_units,(expires_at IS NULL OR expires_at>to_timestamp($4::bigint))
-         FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 AND item_code=$3 FOR UPDATE"
-    ).bind(source).bind(sell.owner_id).bind(&sell.item_code).bind(at)
+         FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 AND item_code=$3 AND available_at IS NULL FOR UPDATE"
+    ).bind(source).bind(sell.owner_id).bind(&sell.item_code).bind(arrival)
         .fetch_optional(&mut **tx).await?.ok_or(StorageError::MarketInvariant)?;
     if !fresh || held<quantity || before<quantity || buy.reserved_minor<reserved {
         return Err(StorageError::MarketInvariant);
     }
     let trade:i64=sqlx::query_scalar(
         "INSERT INTO dao.market_trades(buy_order_id,sell_order_id,buyer_id,seller_id,region,item_code,
-          quantity,price_minor,commission_minor,source_batch_id,occurred_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id"
+          quantity,price_minor,commission_minor,source_batch_id,occurred_at,seller_region,freight_minor,arrival_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id"
     ).bind(buy.id).bind(sell.id).bind(buy.owner_id).bind(sell.owner_id).bind(&buy.region)
         .bind(&buy.item_code).bind(quantity).bind(price).bind(fee).bind(source).bind(at)
+        .bind(&sell.region).bind(freight).bind(arrival)
         .fetch_one(&mut **tx).await?;
     let reference=format!("trade:{trade}");
     // Copy the exact PostgreSQL timestamps and original origin BEFORE
     // removing the source lot. The new ID has explicit historical lineage.
     let received:i64=sqlx::query_scalar(
-        "INSERT INTO dao.inventory_batches(character_id,item_code,quantity,created_at,expires_at,origin,source_batch_id)
-         SELECT $2,item_code,$3,created_at,expires_at,origin,id FROM dao.inventory_batches WHERE id=$1 RETURNING id"
-    ).bind(source).bind(buy.owner_id).bind(quantity).fetch_one(&mut **tx).await?;
+        "INSERT INTO dao.inventory_batches(character_id,item_code,quantity,created_at,expires_at,origin,source_batch_id,available_at)
+         SELECT $2,item_code,$3,created_at,expires_at,origin,id,$4 FROM dao.inventory_batches WHERE id=$1 RETURNING id"
+    ).bind(source).bind(buy.owner_id).bind(quantity).bind(if arrival>at{Some(arrival)}else{None}).fetch_one(&mut **tx).await?;
     inventory::record(tx,buy.owner_id,received,&buy.item_code,quantity,
         Journal{kind:"market_in",reference:&reference,at}).await?;
     sqlx::query("UPDATE dao.inventory_batches SET reserved_units=reserved_units-$2 WHERE id=$1")
@@ -171,17 +204,29 @@ async fn fill(tx:&mut Tx<'_>,buy:&Order,sell:&Order,at:i64)->Result<i32,StorageE
         Journal{kind:"market_out",reference:&reference,at}).await?;
     sqlx::query("UPDATE dao.market_trades SET received_batch_id=$2 WHERE id=$1")
         .bind(trade).bind(received).execute(&mut **tx).await?;
+    if arrival>at {
+        let updated=sqlx::query("INSERT INTO dao.route_usage AS u(from_region,to_region,day_number,used)
+             VALUES($1,$2,$3,$4) ON CONFLICT(from_region,to_region,day_number)
+             DO UPDATE SET used=u.used+EXCLUDED.used WHERE u.used+EXCLUDED.used <= $5")
+            .bind(&sell.region).bind(&buy.region).bind(day_number(at)).bind(quantity)
+            .bind(market::ROUTE_DAILY_CAPACITY).execute(&mut **tx).await?.rows_affected();
+        if updated!=1{return Err(StorageError::MarketInvariant);}
+        sqlx::query("INSERT INTO dao.shipments(trade_id,buyer_id,batch_id,from_region,to_region,quantity,departed_at,arrival_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(trade).bind(buy.owner_id).bind(received).bind(&sell.region).bind(&buy.region)
+            .bind(quantity).bind(at).bind(arrival).execute(&mut **tx).await?;
+    }
     wallet(tx,buy.owner_id,refund).await?;
     wallet(tx,sell.owner_id,gross-fee).await?;
     sqlx::query("UPDATE dao.world SET market_treasury_minor=market_treasury_minor+$1 WHERE id=1")
-        .bind(fee).execute(&mut **tx).await?;
+        .bind(fee+freight).execute(&mut **tx).await?;
     for (o,release) in [(buy,reserved),(sell,0)]{
         sqlx::query("UPDATE dao.market_orders SET remaining=remaining-$2,reserved_minor=reserved_minor-$3,
             status=CASE WHEN remaining=$2 THEN 'filled' ELSE 'open' END WHERE id=$1")
             .bind(o.id).bind(quantity).bind(release).execute(&mut **tx).await?;
     }
     cash(tx,Cash{key:&reference,kind:"fill",buyer:buy.owner_id,seller:Some(sell.owner_id),order:buy.id,
-        trade:Some(trade),buyer_delta:refund,seller_delta:gross-fee,escrow_delta:-reserved,treasury_delta:fee,at}).await?;
+        trade:Some(trade),buyer_delta:refund,seller_delta:gross-fee,escrow_delta:-reserved,treasury_delta:fee+freight,at}).await?;
     Ok(quantity)
 }
 
@@ -261,32 +306,95 @@ impl Storage {
         let reserved_minor:i64=sqlx::query_scalar("SELECT COALESCE(sum(reserved_minor),0)::bigint FROM dao.market_orders WHERE owner_id=$1")
             .bind(me).fetch_one(&mut *tx).await?;
         let mut sides=Vec::new();
-        for (side,direction) in [("buy","DESC"),("sell","ASC")]{
-            let q=format!("SELECT {COLS} FROM dao.market_orders WHERE region=$1 AND item_code=$2
-                AND side=$3 AND status='open' AND expires_at>$4 ORDER BY limit_minor {direction},id LIMIT 100");
-            let rows=sqlx::query_as::<_,Order>(&q).bind(&region).bind(item).bind(side).bind(at)
-                .fetch_all(&mut *tx).await?;
-            sides.push(rows.into_iter().map(|o|o.view(me)).collect::<Vec<_>>());
+        for side in ["buy","sell"]{
+            // The displayed world book shows indicative delivery-adjusted
+            // limits; the matcher additionally checks lane capacity and lot age.
+            let rows=sqlx::query_as::<_,Order>("SELECT o.* FROM dao.market_orders o
+              JOIN dao.market_routes r ON r.from_region=o.region AND r.to_region=$1
+              WHERE o.item_code=$2 AND o.side=$3 AND o.status='open' AND o.expires_at>$4
+                AND (o.region=$1 OR o.worldwide)
+                AND (o.side<>'buy' OR o.limit_minor>r.freight_unit_minor)
+              ORDER BY CASE WHEN o.side='buy' THEN -(o.limit_minor-r.freight_unit_minor)
+                            ELSE o.limit_minor+r.freight_unit_minor END,o.id LIMIT 100")
+                .bind(&region).bind(item).bind(side).bind(at).fetch_all(&mut *tx).await?;
+            sides.push(rows.into_iter().map(|o|o.view(me,&region)).collect::<Vec<_>>());
         }
         let own=sqlx::query_as::<_,Order>(&format!("SELECT {COLS} FROM dao.market_orders WHERE owner_id=$1 AND status='open' ORDER BY id LIMIT 32"))
             .bind(me).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         let asks=sides.pop().unwrap_or_default();
         let bids=sides.pop().unwrap_or_default();
-        Ok(MarketView{server_unix_seconds:at,region,available_minor,reserved_minor,bids,asks,
-            own_open:own.into_iter().map(|o|o.view(me)).collect()})
+        let own_open=own.into_iter().map(|o|o.view(me,&region)).collect();
+        Ok(MarketView{server_unix_seconds:at,region,available_minor,reserved_minor,bids,asks,own_open})
     }
 
     pub async fn market_trades(&self,subject:&Subject)->Result<Vec<TradeView>,StorageError>{
         let mut tx=self.pool.begin().await?;
         let me=actor(&mut tx,subject,false).await?;
-        let rows=sqlx::query_as::<_,(i64,String,i32,i64,i64,String,i64)>(
+        let rows=sqlx::query_as::<_,(i64,String,i32,i64,i64,String,i64,i64,String,String,i64)>(
             "SELECT id,item_code,quantity,price_minor,commission_minor,
-             CASE WHEN buyer_id=$1 THEN 'buy' ELSE 'sell' END,occurred_at
+             CASE WHEN buyer_id=$1 THEN 'buy' ELSE 'sell' END,occurred_at,freight_minor,seller_region,region,arrival_at
              FROM dao.market_trades WHERE buyer_id=$1 OR seller_id=$1 ORDER BY id DESC LIMIT 100"
         ).bind(me).fetch_all(&mut *tx).await?;
         tx.commit().await?;
-        Ok(rows.into_iter().map(|(trade_id,item_code,quantity,price_minor,commission_minor,side,occurred_at)|
-            TradeView{trade_id,item_code,quantity,price_minor,commission_minor,side,occurred_at}).collect())
+        Ok(rows.into_iter().map(|(trade_id,item_code,quantity,price_minor,commission_minor,side,occurred_at,freight_minor,seller_region,buyer_region,arrival_at)|
+            TradeView{trade_id,item_code,quantity,price_minor,commission_minor,side,occurred_at,freight_minor,seller_region,buyer_region,arrival_at}).collect())
+    }
+}
+
+impl Storage {
+    /// Bounded, restart-safe maintenance. All instances use the same lock;
+    /// a busy market is skipped, rather than queued behind another worker.
+    pub async fn market_maintenance(&self)->Result<(usize,usize),StorageError>{
+        let mut tx=self.pool.begin().await?;
+        let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
+            .fetch_one(&mut *tx).await?;
+        if !locked{return Ok((0,0));}
+        let at=now(&mut tx).await?;
+        let expired=sqlx::query_as::<_,Order>(&format!(
+            "SELECT {COLS} FROM dao.market_orders WHERE status='open' AND expires_at<=$1 ORDER BY expires_at,id LIMIT 32"))
+            .bind(at).fetch_all(&mut *tx).await?;
+        for o in &expired{
+            sqlx::query("SELECT id FROM dao.characters WHERE id=$1 FOR UPDATE")
+                .bind(o.owner_id).fetch_one(&mut *tx).await?;
+            cancel(&mut tx,o,at).await?;
+        }
+        let due=sqlx::query_as::<_,(i64,i64,i64,i32,i64)>(
+            "SELECT trade_id,buyer_id,batch_id,quantity,arrival_at FROM dao.shipments
+             WHERE status='pending' AND arrival_at<=$1 ORDER BY arrival_at,trade_id LIMIT 32"
+        ).bind(at).fetch_all(&mut *tx).await?;
+        for &(trade,buyer,batch,quantity,arrival) in &due{
+            sqlx::query("SELECT id FROM dao.characters WHERE id=$1 FOR UPDATE")
+                .bind(buyer).fetch_one(&mut *tx).await?;
+            let (item,units,spoiled)=sqlx::query_as::<_,(String,i32,bool)>(
+                "SELECT item_code,quantity,COALESCE(expires_at<=to_timestamp($3::bigint),false)
+                 FROM dao.inventory_batches WHERE id=$1 AND character_id=$2 AND available_at=$3 FOR UPDATE"
+            ).bind(batch).bind(buyer).bind(arrival).fetch_optional(&mut *tx).await?.ok_or(StorageError::MarketInvariant)?;
+            if units!=quantity{return Err(StorageError::MarketInvariant);}
+            if spoiled{
+                inventory::remove(&mut tx,buyer,batch,&item,units,units,
+                    Journal{kind:"spoilage",reference:&format!("shipment:{trade}"),at}).await?;
+            }else{
+                sqlx::query("UPDATE dao.inventory_batches SET available_at=NULL WHERE id=$1")
+                    .bind(batch).execute(&mut *tx).await?;
+            }
+            sqlx::query("UPDATE dao.shipments SET status=$2,settled_at=$3 WHERE trade_id=$1")
+                .bind(trade).bind(if spoiled{"spoiled"}else{"delivered"}).bind(at).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok((expired.len(),due.len()))
+    }
+
+    pub async fn shipments(&self,subject:&Subject)->Result<Vec<ShipmentView>,StorageError>{
+        let mut tx=self.pool.begin().await?;
+        let me=actor(&mut tx,subject,false).await?;
+        let rows=sqlx::query_as::<_,(i64,String,String,String,i32,i64,String)>(
+            "SELECT s.trade_id,t.item_code,s.from_region,s.to_region,s.quantity,s.arrival_at,s.status
+             FROM dao.shipments s JOIN dao.market_trades t ON t.id=s.trade_id
+             WHERE s.buyer_id=$1 ORDER BY (s.status='pending') DESC,s.trade_id DESC LIMIT 100"
+        ).bind(me).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rows.into_iter().map(|(trade_id,item_code,from_region,to_region,quantity,arrival_at,status)|
+            ShipmentView{trade_id,item_code,from_region,to_region,quantity,arrival_at,status}).collect())
     }
 }

@@ -6,18 +6,19 @@ main{max-width:1000px;margin:auto;padding:20px}a{color:#d5e5ad}section{border:1p
 h1{font-size:clamp(28px,5vw,40px);margin:12px 0}h2{font-size:19px;margin:0 0 12px}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;gap:4px}button,input,select{font:inherit;border:1px solid #6b826b;border-radius:7px;padding:8px 11px}input,select{background:#192a21;color:#fff;min-width:0;max-width:100%}input[type=number]{width:125px}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffdc7f;outline-offset:2px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}.muted{color:#b6c3b4;font-size:13px}.bad{color:#ffc7ab}#status{min-height:1.6em}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:8px;text-align:left;border-bottom:1px solid #435346;white-space:nowrap}th{color:#b6c3b4;font-size:13px}td button{padding:4px 8px;margin-right:4px}
 </style></head><body><main><nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a> · <a href="/storage">Склад</a></nav>
-<h1>Региональная биржа</h1><p class="muted">Лимитные заявки действуют до 24 часов. Нет бесконечного системного выкупа; NPC пока не подключены.</p>
+<h1>Мировая биржа</h1><p class="muted">Заявки действуют до 24 часов. Покупатель указывает предел цены с доставкой, продавец — цену без доставки. NPC пока не подключены.</p>
 <section><div class="controls"><label>Локальный токен<input id="token" type="password" autocomplete="off"></label><label>Товар<select id="item"></select></label><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status" aria-live="polite">Введите локальный токен.</p><p id="money">Баланс: —</p></section>
-<div class="grid"><section><h2>Покупатели</h2><div class="scroll"><table><thead><tr><th>Цена</th><th>Количество</th><th>Заявка</th></tr></thead><tbody id="bids"></tbody></table></div></section><section><h2>Продавцы</h2><div class="scroll"><table><thead><tr><th>Цена</th><th>Количество</th><th>Заявка</th></tr></thead><tbody id="asks"></tbody></table></div></section></div>
+<div class="grid"><section><h2>Покупатели</h2><div class="scroll"><table><thead><tr><th>Цена с поправкой</th><th>Количество</th><th>Регион</th><th>Заявка</th></tr></thead><tbody id="bids"></tbody></table></div></section><section><h2>Продавцы</h2><div class="scroll"><table><thead><tr><th>Цена с поправкой</th><th>Количество</th><th>Регион</th><th>Заявка</th></tr></thead><tbody id="asks"></tbody></table></div></section></div>
 <div class="grid"><section><h2>Купить</h2><form id="buy" class="controls"><label>Количество<input id="bqty" type="number" value="1" min="1" max="1000" required></label><label>Цена (камни)<input id="bprice" type="number" value="1.00" min="0.01" max="1000" step="0.01" required></label><button id="buybtn" disabled>Выставить</button></form><p id="bpreview" class="muted"></p></section>
 <section><h2>Продать</h2><form id="sell" class="controls"><label>Партия<select id="batch"></select></label><label>Количество<input id="sqty" type="number" value="1" min="1" max="1000" required></label><label>Цена (камни)<input id="sprice" type="number" value="1.00" min="0.01" max="1000" step="0.01" required></label><button id="sellbtn" disabled>Выставить</button></form><p class="muted">Комиссия 5% при исполнении, с округлением вверх. Свободный остаток показан у партии.</p><button id="more" disabled>Следующая страница партий</button></section></div>
-<section><h2>Мои открытые заявки</h2><p class="muted">Просроченные заявки исключены из стакана. Отмените их, чтобы вернуть деньги или освободить товар.</p><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Цена</th><th>Остаток</th><th>Срок</th><th>Действие</th></tr></thead><tbody id="own"></tbody></table></div></section>
-<section><h2>Последние сделки</h2><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Количество</th><th>Цена</th><th>Комиссия продавца</th></tr></thead><tbody id="trades"></tbody></table></div></section>
+<section><h2>Мои открытые заявки</h2><p class="muted">Просроченные заявки исключены из стакана. Резерв освобождает фоновый обработчик; возможна и ручная отмена.</p><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Цена</th><th>Остаток</th><th>Срок</th><th>Действие</th></tr></thead><tbody id="own"></tbody></table></div></section>
+<section><h2>Последние сделки</h2><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Количество</th><th>Цена</th><th>Комиссия продавца</th><th>Доставка</th></tr></thead><tbody id="trades"></tbody></table></div></section>
+<section><h2>Грузы в пути</h2><p class="muted">До прибытия товар недоступен. Срок годности продолжает идти.</p><div class="scroll"><table><thead><tr><th>Товар</th><th>Количество</th><th>Маршрут</th><th>Прибытие</th><th>Статус</th></tr></thead><tbody id="shipments"></tbody></table></div></section>
 </main><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
-let token="",snapshot=null,stock=null,history=[],busy=false,pending=null;
+let token="",snapshot=null,stock=null,history=[],shipments=[],busy=false,pending=null;
 const money=x=>(x/100).toFixed(2),side=x=>x==="buy"?"Покупка":"Продажа";
 function node(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);return e;}
 function row(values){const tr=node("tr");for(const v of values)tr.append(node("td",v));return tr;}
@@ -43,9 +44,9 @@ function controls(){
 function render(){
  if(!snapshot){controls();return;}
  $("money").textContent="Регион: "+snapshot.region+" · Свободно: "+money(snapshot.available_minor)+" · В резерве: "+money(snapshot.reserved_minor);
- for(const key of ["bids","asks"])$(key).replaceChildren(...snapshot[key].map(o=>row([money(o.limit_minor),o.remaining,o.mine?"Моя":"#"+o.order_id])));
+ for(const key of ["bids","asks"])$(key).replaceChildren(...snapshot[key].map(o=>row([money(o.effective_limit_minor),o.remaining,o.region+(o.travel_seconds?" · "+(o.travel_seconds/3600)+" ч":""),o.mine?"Моя":"#"+o.order_id])));
  const selected=$("batch").value;
- $("batch").replaceChildren(...(stock?.batches||[]).filter(b=>!b.expired&&b.quantity>b.reserved_units).map(b=>{const o=node("option",(names[b.item_code]||b.item_code)+" #"+b.batch_id+" · "+(b.quantity-b.reserved_units));o.value=b.batch_id;return o;}));
+ $("batch").replaceChildren(...(stock?.batches||[]).filter(b=>!b.expired&&b.available_at===null&&b.quantity>b.reserved_units).map(b=>{const o=node("option",(names[b.item_code]||b.item_code)+" #"+b.batch_id+" · "+(b.quantity-b.reserved_units));o.value=b.batch_id;return o;}));
  if([...$("batch").options].some(o=>o.value===selected))$("batch").value=selected;
  $("own").replaceChildren(...snapshot.own_open.map(o=>{
   const tr=row([o.order_id,side(o.side),names[o.item_code]||o.item_code,money(o.limit_minor),o.remaining,o.expires_at<=snapshot.server_unix_seconds?"Истекла":new Date(o.expires_at*1000).toLocaleString("ru-RU")]);
@@ -54,12 +55,13 @@ function render(){
    b.onclick=()=>send({kind,order_id:o.order_id});td.append(b);
   }tr.append(td);return tr;
  }));
- $("trades").replaceChildren(...history.map(t=>row([t.trade_id,side(t.side),names[t.item_code]||t.item_code,t.quantity,money(t.price_minor),money(t.commission_minor)])));
+ $("trades").replaceChildren(...history.map(t=>row([t.trade_id,side(t.side),names[t.item_code]||t.item_code,t.quantity,money(t.price_minor),money(t.commission_minor),money(t.freight_minor)])));
+ $("shipments").replaceChildren(...shipments.map(s=>row([names[s.item_code]||s.item_code,s.quantity,s.from_region+" → "+s.to_region,new Date(s.arrival_at*1000).toLocaleString("ru-RU"),({pending:"В пути",delivered:"Доставлено",spoiled:"Испорчено"})[s.status]||s.status])));
  controls();
 }
 async function load(){
  snapshot=await api("/api/v1/market?item_code="+encodeURIComponent($("item").value));
- stock=await api("/api/v1/storage");history=await api("/api/v1/market/trades");render();
+ stock=await api("/api/v1/storage");history=await api("/api/v1/market/trades");shipments=await api("/api/v1/market/shipments");render();
 }
 async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){status(e.message,true);}finally{busy=false;render();}}
 async function open(){await task(async()=>{
