@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DAO — Хозяйство</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px);margin:12px 0}
+h2{font-size:19px;margin:0 0 12px}section{border:1px solid #495a4d;background:#23352b;border-radius:12px;padding:16px;margin-top:12px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;gap:5px}
+button,input,select{font:inherit;border:1px solid #6b826b;border-radius:7px;padding:8px 11px}input,select{background:#192a21;color:#fff;min-width:0}input{width:min(230px,100%)}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffdc7f;outline-offset:2px}
+#plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.plot{border:1px solid #687c5c;border-radius:10px;padding:12px;background:#1b2b21;min-width:0}
+.soil{background:repeating-linear-gradient(0deg,#765a45 0 9px,#957456 9px 15px);border:4px solid #718961;height:70px;border-radius:7px;display:grid;place-items:center;margin:8px 0}
+.soil.growing{background:repeating-linear-gradient(0deg,#567947 0 9px,#799a55 9px 15px)}.soil.ready{background:repeating-linear-gradient(0deg,#9a863b 0 9px,#c3ad63 9px 15px)}.soil.spoiled{background:repeating-linear-gradient(0deg,#51493b 0 9px,#6e5f4c 9px 15px)}
+.bar{height:5px;background:#425248;border-radius:6px;overflow:hidden}.bar>span{display:block;height:100%;background:#c9dda5}
+.plot select,.plot button{width:100%;margin-top:8px}.muted{color:#b6c3b4;font-size:13px}
+#stock{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:7px}.item{background:#1b2b21;padding:8px;border-radius:6px;display:flex;justify-content:space-between;gap:6px}
+#status{min-height:1.6em;color:#d4dfab}#status.error{color:#ffc7ab}
+</style></head><body><main>
+<nav><a href="/">DAO</a> · <a href="/world">Карта мира</a></nav>
+<h1>Моё хозяйство</h1><p class="muted">Локальная версия. Все действия и время созревания проверяются сервером.</p>
+<section><div class="controls"><label>Локальный токен<input id="token" type="password" autocomplete="off"></label>
+<button id="connect" type="button">Открыть хозяйство</button><button id="create" type="button">Создать персонажа</button>
+<button id="refresh" type="button">Обновить</button><button id="retry" type="button" hidden>Повторить запрос</button></div>
+<p id="status" role="status" aria-live="polite">Введите локальный токен.</p></section>
+<section><h2>Очки труда <span id="labor">—</span></h2><div class="bar"><span id="laborbar" style="width:0"></span></div><p class="muted" id="reset">Обновление в 00:00 UTC. Посев и сбор стоят по одному очку.</p></section>
+<section><h2>Грядки</h2><div id="plots"></div></section>
+<section><h2>Склад · пригодные к использованию товары</h2><div id="stock"></div></section>
+</main><script>
+"use strict";
+const $=id=>document.getElementById(id);
+const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
+const crops=["rice","herb","wheat","bamboo"];
+const statusNames={growing:"Растёт",ready:"Готово к сбору",spoiled:"Испортилось",not_started:"Ожидает"};
+let token="",snapshot=null,loadedAt=0,busy=false,pending=null;
+function status(s,error=false){$("status").textContent=s;$("status").classList.toggle("error",error);}
+function setToken(){
+ const input=$("token").value;
+ if(input&&input!==token){token=input;pending=null;snapshot=null;$("plots").replaceChildren();$("stock").replaceChildren();$("labor").textContent="—";$("laborbar").style.width="0";}
+ $("token").value="";
+ if(!token)throw Error("Введите локальный токен.");
+}
+async function api(path,method="GET",body){
+ const headers={Authorization:"Bearer "+token};
+ if(body){headers["Content-Type"]="application/json";}
+ const res=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ if(!res.ok){const e=Error(res.status===401?"Неверный токен":res.status===404?"Персонаж или грядка не найдены":(await res.text())||("HTTP "+res.status));e.status=res.status;throw e;}
+ return res.json();
+}
+function el(tag,txt,cls){const node=document.createElement(tag);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node;}
+function predictedNow(){return snapshot.server_unix_seconds+Math.max(0,Math.floor((performance.now()-loadedAt)/1000));}
+function state(p,n){return n<p.planted_at?"not_started":n<p.mature_at?"growing":n<p.expires_at?"ready":"spoiled";}
+function duration(s){s=Math.max(0,s);return Math.floor(s/3600)+"ч "+Math.floor(s%3600/60)+"м "+s%60+"с";}
+function render(){
+ if(!snapshot)return;
+ const left=Math.max(0,snapshot.labor_limit-snapshot.labor_used);
+ $("labor").textContent=left+" / "+snapshot.labor_limit;
+ $("laborbar").style.width=(left/snapshot.labor_limit*100)+"%";
+ const n=predictedNow();$("reset").textContent="До обновления: "+duration(snapshot.next_labor_reset_at-n)+" · UTC · посев и сбор: 1 очко.";
+ const stock=new Map(snapshot.stock.map(s=>[s.item_code,s.quantity]));
+ const items=snapshot.stock.map(s=>{const box=el("div",undefined,"item");box.append(el("span",names[s.item_code]||s.item_code),el("strong",String(s.quantity)));return box;});
+ $("stock").replaceChildren(...items);
+ // Render plot controls only on data refresh; countdown changes do not reset selections.
+ const plots=snapshot.plots.map(p=>{
+  const box=el("article",undefined,"plot");box.append(el("strong","Грядка "+p.slot));
+  const planting=p.planting;const st=planting?state(planting,n):"empty";
+  const soil=el("div",planting?names[planting.crop]||planting.crop:"Свободна","soil "+st);box.append(soil);
+  const info=el("div",planting?statusNames[st]:"Выберите культуру","muted");
+  info.dataset.plot=String(p.plot_id);box.append(info);
+  if(!planting){
+   const select=el("select");select.setAttribute("aria-label","Культура для грядки "+p.slot);
+   for(const c of crops){const o=el("option",(names[c]||c)+" · семян "+(stock.get(c+"_seed")||0));o.value=c;o.disabled=!(stock.get(c+"_seed")>0);select.append(o);}
+   const button=el("button","Посеять");button.disabled=busy||!!pending||left===0||!(stock.get(select.value+"_seed")>0);button.onclick=()=>send(p.plot_id,{kind:"plant",crop:select.value});
+   select.onchange=()=>{button.disabled=busy||!!pending||left===0||!(stock.get(select.value+"_seed")>0);};
+   box.append(select,button);
+  }else{
+   const button=el("button",st==="spoiled"?"Очистить":st==="ready"?"Собрать":"Созревает");
+   button.dataset.action=String(p.plot_id);
+   button.disabled=busy||!!pending||!(st==="spoiled"||(st==="ready"&&left>0));
+   button.onclick=()=>{const current=state(planting,predictedNow());if(current==="ready"||current==="spoiled")send(p.plot_id,{kind:current==="ready"?"harvest":"clear",planting_id:planting.planting_id});};
+   box.append(button);
+  }
+  return box;
+ });
+ $("plots").replaceChildren(...plots);
+ $("retry").hidden=!pending;
+}
+function tick(){
+ if(!snapshot)return;
+ const n=predictedNow(),left=snapshot.labor_limit-snapshot.labor_used;
+ $("reset").textContent="До обновления: "+duration(snapshot.next_labor_reset_at-n)+" · UTC · посев и сбор: 1 очко."+(n>=snapshot.next_labor_reset_at?" Обновите хозяйство.":"");
+ for(const p of snapshot.plots){if(!p.planting)continue;const a=p.planting,st=state(a,n);
+  const info=document.querySelector('[data-plot="'+p.plot_id+'"]'),button=document.querySelector('[data-action="'+p.plot_id+'"]');
+  if(!info||!button)continue;info.textContent=statusNames[st]+(st==="growing"?" · "+duration(a.mature_at-n):st==="ready"?" · до порчи "+duration(a.expires_at-n):"");
+  info.previousElementSibling.className="soil "+st;
+  button.textContent=st==="spoiled"?"Очистить":st==="ready"?"Собрать":"Созревает";
+  button.disabled=busy||!!pending||!(st==="spoiled"||(st==="ready"&&left>0));
+ }
+}
+async function load(){snapshot=await api("/api/v1/farm");loadedAt=performance.now();render();tick();}
+async function open(create=false){
+ if(busy)return;
+ busy=true;render();
+ try{setToken();if(create)await api("/api/v1/character","POST");await load();status(pending?"Есть неподтверждённый запрос. Можно безопасно повторить.":"Хозяйство обновлено.");}
+ catch(e){status(e.message,true);}
+ finally{busy=false;render();tick();}
+}
+async function execute(){
+ if(busy||!pending)return;
+ busy=true;render();const cmd=pending;
+ try{
+  const receipt=await api("/api/v1/farm/command","POST",cmd);
+  pending=null;
+  await load();
+  status(receipt.kind==="harvest"?"Собрано "+receipt.inventory_delta+" ед.":receipt.kind==="plant"?"Посев выполнен.":"Грядка очищена.");
+ }catch(e){
+  // A 4xx response definitively rejected the action. Network/5xx may
+  // have lost a committed response, so retain the exact idempotency key.
+  if(e.status>=400&&e.status<500){pending=null;try{await load();}catch{}}
+  status(e.message+(pending?" · Повторите тот же запрос.":""),true);
+ }finally{busy=false;render();tick();}
+}
+function send(plot_id,action){
+ if(busy||pending)return;
+ pending={request_id:crypto.randomUUID(),plot_id,action};
+ execute();
+}
+$("connect").onclick=()=>open();$("create").onclick=()=>open(true);$("refresh").onclick=()=>open();$("retry").onclick=()=>execute();
+setInterval(tick,1000);
+</script></body></html>

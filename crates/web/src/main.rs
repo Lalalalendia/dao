@@ -12,6 +12,7 @@ use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod world;
+mod farm;
 
 #[derive(Clone)]
 struct AppState {
@@ -45,6 +46,9 @@ async fn main() {
     let app = Router::new()
         .route("/", get(index))
         .route("/world", get(world::page))
+        .route("/farm", get(farm::page))
+        .route("/api/v1/farm", get(farm::view))
+        .route("/api/v1/farm/command", axum::routing::post(farm::command))
         .route("/api/v1/world/tiles", get(world::tiles))
         .route("/api/v1/estate", get(world::estate))
         .route("/healthz", get(|| async { "ok" }))
@@ -91,6 +95,16 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::ReserveExhausted => (StatusCode::CONFLICT, "starter reserve exhausted").into_response(),
         StorageError::LandExhausted => (StatusCode::CONFLICT, "starter land exhausted").into_response(),
         StorageError::InvalidWindow => (StatusCode::BAD_REQUEST, "invalid map window").into_response(),
+        StorageError::CharacterMissing | StorageError::PlotMissing => (StatusCode::NOT_FOUND, "not found").into_response(),
+        StorageError::InvalidCommand => (StatusCode::BAD_REQUEST, "invalid command").into_response(),
+        StorageError::RequestConflict => (StatusCode::CONFLICT, "request_id reused with different command").into_response(),
+        StorageError::PlotOccupied => (StatusCode::CONFLICT, "plot occupied").into_response(),
+        StorageError::PlantingMismatch => (StatusCode::CONFLICT, "planting no longer active").into_response(),
+        StorageError::CropNotReady => (StatusCode::CONFLICT, "crop not ready").into_response(),
+        StorageError::CropSpoiled => (StatusCode::CONFLICT, "crop spoiled").into_response(),
+        StorageError::CropNotSpoiled => (StatusCode::CONFLICT, "crop not spoiled").into_response(),
+        StorageError::NoSeed => (StatusCode::CONFLICT, "no usable seed").into_response(),
+        StorageError::LaborExhausted => (StatusCode::CONFLICT, "daily labor exhausted").into_response(),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "storage unavailable").into_response(),
     }
 }

@@ -33,3 +33,6 @@ DAO_TEST_DATABASE_URL=postgresql://dao:LOCAL_PASSWORD@127.0.0.1:5432/dao_test ca
 ```
 
 См. [архитектуру](docs/architecture.md), [план](docs/roadmap.md), [контракт HTTP](docs/api.md), [наследие симуляций](research/README.md).
+
+## Farm (FARM-01 candidate)
+Open http://127.0.0.1:8080/farm and enter the local development token. The server persists four plots, planting/harvest/clear commands, daily labor and usable stock. Harvest waits for real elapsed time; the browser countdown is informational. Use only a disposable database for integration tests.

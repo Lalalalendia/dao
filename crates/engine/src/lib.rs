@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 pub mod world;
+pub mod farm;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;
@@ -79,15 +80,7 @@ impl Planting {
     }
 
     pub fn state_at(self, now: i64) -> CropState {
-        if now < self.planted_at {
-            CropState::NotStarted
-        } else if now < self.mature_at {
-            CropState::Growing
-        } else if now < self.expires_at {
-            CropState::Ready
-        } else {
-            CropState::Spoiled
-        }
+        farm::state_at(self.planted_at, self.mature_at, self.expires_at, now)
     }
 
     pub fn mature_at(self) -> i64 {
