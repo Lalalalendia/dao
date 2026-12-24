@@ -4,6 +4,7 @@ use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
 
 mod world;
 mod farm;
+mod inventory;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -23,6 +24,8 @@ pub enum StorageError {
     CropNotSpoiled,
     NoSeed,
     LaborExhausted,
+    InsufficientStock,
+    InventoryInvariant,
 }
 
 impl From<sqlx::Error> for StorageError {
@@ -144,19 +147,16 @@ async fn grant(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Storag
         .bind(STARTER_PLOTS)
         .execute(&mut **tx)
         .await?;
+    let at = farm::now(tx).await?;
+    let reference = format!("character:{id}");
     for item in STARTER_ITEMS {
-        sqlx::query(
-            "INSERT INTO dao.inventory_batches(character_id, item_code, quantity, expires_at, origin)
-             VALUES ($1, $2, $3,
-             CASE WHEN $4::bigint = 0 THEN NULL ELSE now() + $4::bigint * interval '1 second' END,
-             'starter_grant')",
-        )
-        .bind(id)
-        .bind(item.code)
-        .bind(item.quantity)
-        .bind(item.shelf_seconds)
-        .execute(&mut **tx)
-        .await?;
+        let expires_at = if item.shelf_seconds == 0 {
+            None
+        } else {
+            Some(at.checked_add(item.shelf_seconds).ok_or(StorageError::InventoryInvariant)?)
+        };
+        inventory::create_batch(tx, id, item.code, item.quantity, at, expires_at,
+            "starter_grant", inventory::Journal { kind: "starter_grant", reference: &reference, at }).await?;
     }
     sqlx::query(
         "INSERT INTO dao.ledger(character_id, kind, amount_minor, source)

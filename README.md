@@ -36,3 +36,6 @@ DAO_TEST_DATABASE_URL=postgresql://dao:LOCAL_PASSWORD@127.0.0.1:5432/dao_test ca
 
 ## Farm (FARM-01 candidate)
 Open http://127.0.0.1:8080/farm and enter the local development token. The server persists four plots, planting/harvest/clear commands, daily labor and usable stock. Harvest waits for real elapsed time; the browser countdown is informational. Use only a disposable database for integration tests.
+
+## Warehouse (STORAGE-01 candidate)
+Open http://127.0.0.1:8080/storage. Inspect individual batches, create seeds from fresh produce, dispose of expired items and inspect the movement journal. Use a disposable dao_test database for the ignored PostgreSQL integration tests. Old stock is migrated as opening balances, not fabricated historical movements.

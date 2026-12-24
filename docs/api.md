@@ -34,3 +34,19 @@ Farm API requires the same explicit bearer token. No client time, character ID o
 {"request_id":"local-request-000001","plot_id":1,"action":{"kind":"plant","crop":"rice"}}
 ```
 For harvest or clear use {"kind":"harvest","planting_id":123} or {"kind":"clear","planting_id":123}. Obtain plot and planting IDs from the farm view. IDs are positive integers. A successful request_id (16–64 ASCII letters, digits, hyphens or underscores) is scoped to the character; an identical retry returns the original receipt, while changing the plot/action returns 409. Failures do not persist a receipt. 400 invalid command; 401 missing/invalid token for valid JSON; 404 missing character or inaccessible plot; 409 business conflict (occupied, not ready, spoiled, no seed, labor limit, mismatched planting or request ID); 503 DB error. Malformed JSON is rejected by Axum. All private reads are non-mutating. The UI holds its local token and pending command only in memory.
+
+## STORAGE-01 development endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /storage | Browser warehouse and seed reproduction |
+| GET | /api/v1/storage?after_id=0 | Private stock totals and up to 100 batches |
+| GET | /api/v1/storage/ledger?after_id=0 | Private journal, up to 100 movements |
+| POST | /api/v1/storage/command | Atomic seed production or disposal |
+
+All API routes require the local bearer token; cursors are nonnegative numeric IDs (default 0); use next_after_id until null. Requests:
+```json
+{"request_id":"seed-production-0001","action":{"kind":"make_seeds","crop":"rice","runs":2}}
+{"request_id":"discard-expired-0001","action":{"kind":"discard_expired"}}
+```
+Each recipe costs 5 fresh produce and one labor, outputs 4 new seeds with 180-day shelf life; 1–10 runs per command. Use earliest expiry first, then batch ID. A successful command is replayable by the same inventory request ID and action; a different action under that ID yields 409. Farm and inventory command ID namespaces are separate. A failed operation changes no stock or labor. Disposal is free, removes up to 100 expired lots and records every quantity; repeat with a **new** ID to remove more lots. No automatic cleanup worker yet. Expired goods are unusable even before disposal.
