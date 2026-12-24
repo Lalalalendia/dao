@@ -1,4 +1,4 @@
-//! Regional spot exchange. All matching commands acquire a database-wide
+//! World spot exchange and durable delivery. All matching commands acquire a database-wide
 //! market lock BEFORE character locks. No market mutation is done by a read.
 use super::{farm::{actor,now}, inventory::{self,Journal}, Storage,StorageError};
 use dao_contracts::{market::{MarketAction,MarketCommand,MarketReceipt,MarketView,OrderView,TradeView,ShipmentView},Subject};
@@ -313,6 +313,7 @@ impl Storage {
               JOIN dao.market_routes r ON r.from_region=o.region AND r.to_region=$1
               WHERE o.item_code=$2 AND o.side=$3 AND o.status='open' AND o.expires_at>$4
                 AND (o.region=$1 OR o.worldwide)
+                AND (o.side<>'buy' OR o.limit_minor>r.freight_unit_minor)
               ORDER BY CASE WHEN o.side='buy' THEN -(o.limit_minor-r.freight_unit_minor)
                             ELSE o.limit_minor+r.freight_unit_minor END,o.id LIMIT 100")
                 .bind(&region).bind(item).bind(side).bind(at).fetch_all(&mut *tx).await?;

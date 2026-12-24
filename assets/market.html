@@ -44,7 +44,7 @@ function controls(){
 function render(){
  if(!snapshot){controls();return;}
  $("money").textContent="Регион: "+snapshot.region+" · Свободно: "+money(snapshot.available_minor)+" · В резерве: "+money(snapshot.reserved_minor);
- for(const key of ["bids","asks"])$(key).replaceChildren(...snapshot[key].map(o=>row([money(o.effective_limit_minor),o.remaining,o.region,o.mine?"Моя":"#"+o.order_id])));
+ for(const key of ["bids","asks"])$(key).replaceChildren(...snapshot[key].map(o=>row([money(o.effective_limit_minor),o.remaining,o.region+(o.travel_seconds?" · "+(o.travel_seconds/3600)+" ч":""),o.mine?"Моя":"#"+o.order_id])));
  const selected=$("batch").value;
  $("batch").replaceChildren(...(stock?.batches||[]).filter(b=>!b.expired&&b.available_at===null&&b.quantity>b.reserved_units).map(b=>{const o=node("option",(names[b.item_code]||b.item_code)+" #"+b.batch_id+" · "+(b.quantity-b.reserved_units));o.value=b.batch_id;return o;}));
  if([...$("batch").options].some(o=>o.value===selected))$("batch").value=selected;
