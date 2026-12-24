@@ -36,6 +36,10 @@ pub struct OrderView {
     pub remaining: i32,
     pub expires_at: i64,
     pub mine: bool,
+    pub worldwide: bool,
+    pub effective_limit_minor: i64,
+    pub freight_unit_minor: i64,
+    pub travel_seconds: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +60,21 @@ pub struct TradeView {
     pub quantity: i32,
     pub price_minor: i64,
     pub commission_minor: i64,
+    pub freight_minor: i64,
+    pub seller_region: String,
+    pub buyer_region: String,
+    pub arrival_at: i64,
     pub side: String,
     pub occurred_at: i64,
+}
+
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct ShipmentView {
+    pub trade_id:i64,
+    pub item_code:String,
+    pub from_region:String,
+    pub to_region:String,
+    pub quantity:i32,
+    pub arrival_at:i64,
+    pub status:String,
 }

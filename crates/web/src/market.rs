@@ -25,3 +25,10 @@ pub(super) async fn command(State(s):State<AppState>,headers:HeaderMap,Json(cmd)
         Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e),
     }
 }
+
+pub(super) async fn shipments(State(s):State<AppState>,headers:HeaderMap)->Response{
+    if !authorized(&headers,&s.token){return StatusCode::UNAUTHORIZED.into_response();}
+    match s.store.shipments(&Subject::local_demo()).await{
+        Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e),
+    }
+}

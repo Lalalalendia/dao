@@ -38,6 +38,7 @@ pub struct BatchView {
     pub origin: String,
     pub expired: bool,
     pub reserved_units: i32,
+    pub available_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +47,7 @@ pub struct ItemBalance {
     pub usable_units: i64,
     pub expired_units: i64,
     pub reserved_units: i64,
+    pub transit_units: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

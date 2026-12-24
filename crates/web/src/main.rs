@@ -45,6 +45,17 @@ async fn main() {
         .parse()
         .expect("invalid DAO_PORT");
     let store = Storage::connect(&url).await.expect("database unavailable or migration failed");
+    let worker=store.clone();
+    tokio::spawn(async move {
+        let mut interval=tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            if worker.market_maintenance().await.is_err(){
+                eprintln!("DAO market maintenance failed");
+            }
+        }
+    });
     let app = Router::new()
         .route("/", get(index))
         .route("/world", get(world::page))
@@ -53,6 +64,7 @@ async fn main() {
         .route("/market", get(market::page))
         .route("/api/v1/market", get(market::view))
         .route("/api/v1/market/trades", get(market::trades))
+        .route("/api/v1/market/shipments", get(market::shipments))
         .route("/api/v1/market/command", axum::routing::post(market::command))
         .route("/api/v1/storage", get(inventory::view))
         .route("/api/v1/storage/ledger", get(inventory::ledger))

@@ -12,6 +12,6 @@ dao-contracts = { path = "crates/contracts" }
 dao-engine = { path = "crates/engine" }
 dao-storage = { path = "crates/storage" }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
 axum = "0.8"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
