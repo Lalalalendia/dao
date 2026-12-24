@@ -5,7 +5,7 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | Package | Scope | Acceptance |
 |---|---|---|
 | DAO-FOUNDATION-01 | Workspace, database, local API, starter reserve/grant, time rules, CI | Real PostgreSQL, concurrent grant once, restart, unauthorized request and reserve exhaustion tests |
-| DAO-WORLD-01 | Seven regions, physical tiles, protected four-plot estate, finite reserve land | Unique land claims, visible map, concurrent ownership tests |
+| DAO-WORLD-01 | Seven regions, 100 × 100 physical tiles, protected four-plot estate, finite reserve land | Unique land claims, visible map, concurrent ownership tests |
 | DAO-FARM-01 | Four crops, timestamp-based planting, harvest, expired crops, daily labor | Atomic seed consumption, harvest once, expiry and restart tests |
 | DAO-STORAGE-01 | Batches, FIFO, seed reproduction 5:4, spoilage audit | No duplicate goods, expiry retained, source/sink ledger |
 | DAO-MARKET-01 | Finite NPC offers, money/stock reservation, 5% commission, shipping | No self trade, double spend, negative balances or expiry reset |

@@ -11,6 +11,8 @@ use dao_storage::{Storage, StorageError};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod world;
+
 #[derive(Clone)]
 struct AppState {
     store: Storage,
@@ -42,6 +44,9 @@ async fn main() {
     let store = Storage::connect(&url).await.expect("database unavailable or migration failed");
     let app = Router::new()
         .route("/", get(index))
+        .route("/world", get(world::page))
+        .route("/api/v1/world/tiles", get(world::tiles))
+        .route("/api/v1/estate", get(world::estate))
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(ready))
         .route("/api/v1/rules", get(rules))
@@ -84,6 +89,8 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
 fn storage_error(error: StorageError) -> Response {
     match error {
         StorageError::ReserveExhausted => (StatusCode::CONFLICT, "starter reserve exhausted").into_response(),
+        StorageError::LandExhausted => (StatusCode::CONFLICT, "starter land exhausted").into_response(),
+        StorageError::InvalidWindow => (StatusCode::BAD_REQUEST, "invalid map window").into_response(),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "storage unavailable").into_response(),
     }
 }

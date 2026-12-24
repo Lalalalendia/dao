@@ -41,6 +41,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo test --workspace
       - run: cargo test -p dao-storage --test postgres -- --ignored
+      - run: cargo test -p dao-storage --test world -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
@@ -64,3 +65,9 @@ jobs:
           curl -fsS -X POST -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character > /tmp/second.json
           curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character > /tmp/read.json
           python3 -c 'import json; a,b,c=[json.load(open("/tmp/"+x+".json")) for x in ("first","second","read")]; assert a==b==c; assert (a["balance_minor"],a["plots"],a["fresh_seed_units"])==(10000,4,17); r=json.load(open("/tmp/rules.json")); assert len(r["regions"])==7 and len(r["crops"])==4'
+          curl -fsS http://127.0.0.1:8080/world > /tmp/world.html
+          grep -q 'id="map"' /tmp/world.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/api/v1/world/tiles?x=81&y=0&width=20&height=20')" = 400
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/estate)" = 401
+          curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/estate > /tmp/estate.json
+          python3 -c 'import json,urllib.request; e=json.load(open("/tmp/estate.json")); assert e["plots"]==4; url="http://127.0.0.1:8080/api/v1/world/tiles?x={}&y={}&width=1&height=1".format(e["x"],e["y"]); t=json.load(urllib.request.urlopen(url)); assert len(t)==1 and t[0]["occupied"] and t[0]["kind"]=="starter"; assert set(t[0])=={"x","y","region","kind","occupied"}'

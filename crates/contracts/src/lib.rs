@@ -41,6 +41,23 @@ pub struct CharacterView {
     pub fresh_seed_units: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorldTileView {
+    pub x: i32,
+    pub y: i32,
+    pub region: String,
+    pub kind: String,
+    pub occupied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EstateView {
+    pub x: i32,
+    pub y: i32,
+    pub region: String,
+    pub plots: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
