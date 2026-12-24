@@ -13,7 +13,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.item{padding:10px;background:#1b2b21;border-radius:7px}
 .item strong{display:block;font-size:18px}.summary small{display:block;color:#b6c3b4}
 </style></head><body><main>
-<nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a></nav>
+<nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a> · <a href="/market">Биржа</a></nav>
 <h1>Склад и семена</h1><p class="muted">Свежие и просроченные партии хранятся отдельно в учёте. Просроченное нельзя использовать.</p>
 <section><div class="controls"><label>Локальный токен<input id="token" type="password" autocomplete="off"></label>
 <button id="connect" type="button">Открыть склад</button><button id="refresh" type="button">Обновить</button><button id="retry" type="button" hidden>Повторить запрос</button></div>
@@ -34,7 +34,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 "use strict";
 const $=id=>document.getElementById(id);
 const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
-const kinds={opening:"Начальный остаток",starter_grant:"Стартовый запас",harvest:"Урожай",plant_seed:"Посев",seed_input:"Переработка",seed_output:"Новые семена",spoilage:"Порча"};
+const kinds={opening:"Начальный остаток",starter_grant:"Стартовый запас",harvest:"Урожай",plant_seed:"Посев",seed_input:"Переработка",seed_output:"Новые семена",spoilage:"Порча",market_in:"Покупка",market_out:"Продажа"};
 let token="",snapshot=null,journal=null,busy=false,pending=null;
 function status(s,bad=false){$("status").textContent=s;$("status").classList.toggle("bad",bad);}
 function el(tag,txt,cls){const node=document.createElement(tag);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node;}
@@ -63,9 +63,9 @@ function render(){
  if(snapshot){
   $("labor").textContent="Труд: "+(snapshot.labor_limit-snapshot.labor_used)+" / "+snapshot.labor_limit;
   $("summary").replaceChildren(...snapshot.stock.map(s=>{
-   const item=el("div",undefined,"item");item.append(el("span",names[s.item_code]||s.item_code),el("strong",String(s.usable_units)),el("small",s.expired_units?"Просрочено: "+s.expired_units:"Нет просроченного",s.expired_units?"bad":""));return item;
+   const item=el("div",undefined,"item");item.append(el("span",names[s.item_code]||s.item_code),el("strong",String(s.usable_units)),el("small",(s.expired_units?"Просрочено: "+s.expired_units:"Нет просроченного")+(s.reserved_units?" · Резерв: "+s.reserved_units:""),s.expired_units?"bad":""));return item;
   }));
-  $("batches").replaceChildren(...snapshot.batches.map(b=>row([[names[b.item_code]||b.item_code],[b.quantity,"num"],[date(b.created_at)],[date(b.expires_at)],[b.expired?"Просрочено":"Доступно",b.expired?"bad":""]])));
+  $("batches").replaceChildren(...snapshot.batches.map(b=>row([[names[b.item_code]||b.item_code],[b.quantity+(b.reserved_units?" (резерв "+b.reserved_units+")":""),"num"],[date(b.created_at)],[date(b.expires_at)],[b.expired?"Просрочено":"Доступно",b.expired?"bad":""]])));
  }
  if(journal)$("movements").replaceChildren(...journal.movements.map(m=>row([[date(m.occurred_at)],[names[m.item_code]||m.item_code],[(m.delta>0?"+":"")+m.delta,"num"],[kinds[m.kind]||m.kind],[m.batch_id]])));
  controls();

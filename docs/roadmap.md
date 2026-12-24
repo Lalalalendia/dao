@@ -8,7 +8,8 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-WORLD-01 | Seven regions, 100 × 100 physical tiles, protected four-plot estate, finite reserve land | Unique land claims, visible map, concurrent ownership tests |
 | DAO-FARM-01 | Four crops, timestamp-based planting, harvest, expired crops, daily labor | Atomic seed consumption, harvest once, expiry and restart tests |
 | DAO-STORAGE-01 | Batches, FIFO, seed reproduction 5:4, spoilage audit | No duplicate goods, expiry retained, source/sink ledger |
-| DAO-MARKET-01 | Finite NPC offers, money/stock reservation, 5% commission, shipping | No self trade, double spend, negative balances or expiry reset |
+| DAO-MARKET-01A | Regional persistent limit book, reservation, 5% commission, spot settlement | No self trade, double spend, negative balances or expiry reset |
+| DAO-MARKET-01B | World book, route capacity, shipping, automatic expiry release | Transit conservation, delivery and spoilage tests |
 | DAO-NPC-01 | 14 producers, six-hour schedule, demand-aware production | Solo and 10-player scenarios, no infinite goods or funds |
 | DAO-CULT-01 | Recipes, six stages, voluntary accelerated growth, professions | Resource sinks, side skills 60% candidate, measured progression |
 | DAO-DISASTER-01 | Warnings, combinations, recovery, limited reserves | Crisis replays, no catastrophic loss of starter plots |

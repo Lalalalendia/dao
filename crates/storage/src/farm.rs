@@ -76,8 +76,8 @@ impl Storage {
             PlotView { plot_id, slot, planting: active.remove(&plot_id) }
         }).collect();
         let stock = sqlx::query_as::<_, (String,i64)>(
-            "SELECT item_code,sum(quantity) FROM dao.inventory_batches
-             WHERE character_id=$1 AND (expires_at IS NULL OR expires_at>to_timestamp($2::bigint))
+            "SELECT item_code,sum(quantity-reserved_units) FROM dao.inventory_batches
+             WHERE character_id=$1 AND quantity>reserved_units AND (expires_at IS NULL OR expires_at>to_timestamp($2::bigint))
              GROUP BY item_code ORDER BY item_code"
         ).bind(id).bind(now).fetch_all(&mut *tx).await?.into_iter()
             .map(|(item_code,quantity)| StockView {item_code,quantity}).collect();

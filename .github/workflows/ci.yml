@@ -45,6 +45,7 @@ jobs:
       - run: cargo test -p dao-storage --test world -- --ignored
       - run: cargo test -p dao-storage --test farm -- --ignored
       - run: cargo test -p dao-storage --test inventory -- --ignored
+      - run: cargo test -p dao-storage --test market -- --ignored
       - name: Create isolated upgrade database
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_upgrade_test'
       - run: cargo test -p dao-storage --test inventory_upgrade -- --ignored
@@ -79,3 +80,4 @@ jobs:
           python3 -c 'import json,urllib.request; e=json.load(open("/tmp/estate.json")); assert e["plots"]==4; url="http://127.0.0.1:8080/api/v1/world/tiles?x={}&y={}&width=1&height=1".format(e["x"],e["y"]); t=json.load(urllib.request.urlopen(url)); assert len(t)==1 and t[0]["occupied"] and t[0]["kind"]=="starter"; assert set(t[0])=={"x","y","region","kind","occupied"}'
           python3 scripts/farm_smoke.py
           python3 scripts/inventory_smoke.py
+          python3 scripts/market_smoke.py
