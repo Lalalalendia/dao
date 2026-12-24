@@ -37,6 +37,8 @@ jobs:
       DAO_DEV_TOKEN: dao-ci-only-token-not-for-production-12345
       DAO_PORT: "8080"
       DAO_UPGRADE_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_upgrade_test
+      DAO_NPC_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_npc_test
+      DAO_NPC_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -50,6 +52,9 @@ jobs:
       - name: Create isolated upgrade database
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_upgrade_test'
       - run: cargo test -p dao-storage --test inventory_upgrade -- --ignored
+      - name: Create isolated NPC world
+        run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_npc_test'
+      - run: cargo test -p dao-storage --test npc -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
@@ -82,3 +87,21 @@ jobs:
           python3 scripts/farm_smoke.py
           python3 scripts/inventory_smoke.py
           python3 scripts/market_smoke.py
+      - name: NPC-enabled HTTP server
+        shell: bash
+        env:
+          DAO_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_npc_test
+          DAO_NPC_ENABLED: "1"
+          DAO_PORT: "8081"
+        run: |
+          set -euo pipefail
+          target/debug/dao-web > /tmp/dao-npc-ci.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/dao-npc-ci.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8081/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8081/npc | grep -q 'Хозяйства мира'
+          curl -fsS http://127.0.0.1:8081/api/v1/npcs > /tmp/npcs.json
+          python3 -c 'import json,collections; a=json.load(open("/tmp/npcs.json")); assert len(a)==14; assert set(collections.Counter(x["region"] for x in a).values())=={2}; assert all(x["turns"]>=1 and "character_id" not in x and "subject" not in x for x in a)'

@@ -24,7 +24,7 @@ struct Turn{
 impl Turn{
     fn key(&mut self)->String{
         self.sequence+=1;
-        format!("npc-{}-{}-{:04}",self.id,self.number,self.sequence)
+        format!("npc-{:010}-{:010}-{:04}",self.id,self.number,self.sequence)
     }
 }
 fn quantity(s:&Stock,code:&str)->i64{*s.get(code).unwrap_or(&0)}
@@ -150,7 +150,7 @@ async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32,i
     for spec in CROPS{
         let s=stocks(tx,t.id,t.at,false).await?;
         let food=spec.code=="rice"||spec.code=="wheat";
-        if quantity(&s,spec.seed_code)<2&&quantity(&s,spec.code)>=if food{7}else{5}{
+        if quantity(&s,spec.seed_code)<2&&quantity(&s,spec.code)>=(if food{7}else{5}){
             if inventory_action(tx,t,InventoryAction::MakeSeeds{crop:spec.code.into(),runs:1}).await?{seed_runs+=1;}
         }
     }
@@ -175,7 +175,7 @@ async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32,i
             let interested=if spec.code==p.primary{demand(tx,t,spec.code).await?}else{0};
             let goal=npc::crop_goal(p,spec.code,interested);
             let missing=goal-quantity(&s,spec.code)-quantity(&active,spec.code);
-            let score=missing*if spec.code==p.primary{2}else{1};
+            let score=missing*(if spec.code==p.primary{2}else{1});
             if missing>0&&score>best{chosen=Some(spec.code);best=score;}
         }
         if let Some(code)=chosen{
