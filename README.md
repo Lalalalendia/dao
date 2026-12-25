@@ -57,3 +57,6 @@ Open /sects. Found or join a local group, make optional non-refundable contribut
 
 ### Collective work
 The /sects page offers fixed useful projects during eligible disasters: group wards and local route repair. Members spend real labor and donated materials; wages are debited from the group treasury. No mandatory work. Lease/parcel expansion is a separate LAND-01 package.
+
+## Land
+Open /land for individual expansion and emergency leases. All starter plots are permanent; rental plots disappear from active views at exact expiry and are reclaimed by the bounded worker. No automatic renewal, rent refund or additional labor. Harvest in time.

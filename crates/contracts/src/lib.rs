@@ -8,6 +8,7 @@ pub mod cultivation;
 pub mod disaster;
 pub mod titles;
 pub mod sect;
+pub mod land;
 
 /// Authentication adapter creates this value after verifying an identity.
 /// No HTTP request may deserialize or choose its own subject.

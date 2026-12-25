@@ -43,6 +43,7 @@ pub struct PlantingView {
 pub struct PlotView {
     pub plot_id: i64,
     pub slot: i32,
+    pub lease_ends_at: Option<i64>,
     pub planting: Option<PlantingView>,
 }
 

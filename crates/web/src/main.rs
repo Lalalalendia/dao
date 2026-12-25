@@ -20,6 +20,7 @@ mod cultivation;
 mod disaster;
 mod titles;
 mod sect;
+mod land;
 
 #[derive(Clone)]
 struct AppState {
@@ -67,6 +68,12 @@ async fn main() {
             if worker.market_maintenance().await.is_err(){
                 eprintln!("DAO market maintenance failed");
             }
+            for _ in 0..4 {
+                match worker.land_maintenance().await {
+                    Ok(true)=>(),Ok(false)=>break,
+                    Err(e)=>{eprintln!("DAO land maintenance failed: {e:?}");break;}
+                }
+            }
             if npc_enabled {
                 for _ in 0..2 {
                     match worker.npc_step().await {
@@ -89,6 +96,8 @@ async fn main() {
         .route("/disasters", get(disaster::page))
         .route("/titles", get(titles::page))
         .route("/sects", get(sect::page))
+        .route("/land", get(land::page))
+        .route("/api/v1/land", get(land::view).post(land::command))
         .route("/api/v1/sects", get(sect::list))
         .route("/api/v1/sect-rank", get(sect::rank))
         .route("/api/v1/sect", get(sect::view).post(sect::command))
@@ -152,7 +161,9 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
 fn storage_error(error: StorageError) -> Response {
     match error {
         StorageError::ReserveExhausted => (StatusCode::CONFLICT, "starter reserve exhausted").into_response(),
-        StorageError::LandExhausted => (StatusCode::CONFLICT, "starter land exhausted").into_response(),
+        StorageError::LandExhausted => (StatusCode::CONFLICT, "eligible land exhausted").into_response(),
+        StorageError::LeaseMissing => (StatusCode::NOT_FOUND, "lease not found").into_response(),
+        StorageError::LeaseLimit | StorageError::LeaseExpired | StorageError::LeaseOccupied | StorageError::EmergencyUnavailable => (StatusCode::CONFLICT, "land lease unavailable or occupied").into_response(),
         StorageError::InvalidWindow => (StatusCode::BAD_REQUEST, "invalid map window").into_response(),
         StorageError::CharacterMissing | StorageError::PlotMissing => (StatusCode::NOT_FOUND, "not found").into_response(),
         StorageError::InvalidCommand => (StatusCode::BAD_REQUEST, "invalid command").into_response(),

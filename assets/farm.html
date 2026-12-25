@@ -17,7 +17,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 #stock{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:7px}.item{background:#1b2b21;padding:8px;border-radius:6px;display:flex;justify-content:space-between;gap:6px}
 #status{min-height:1.6em;color:#d4dfab}#status.error{color:#ffc7ab}
 </style></head><body><main>
-<nav><a href="/">DAO</a> · <a href="/world">Карта мира</a> · <a href="/storage">Склад и семена</a> · <a href="/market">Биржа</a> · <a href="/disasters">Стихии</a></nav>
+<nav><a href="/">DAO</a> · <a href="/world">Карта мира</a> · <a href="/storage">Склад и семена</a> · <a href="/market">Биржа</a> · <a href="/disasters">Стихии</a> · <a href="/land">Аренда земли</a></nav>
 <h1>Моё хозяйство</h1><p class="muted">Локальная версия. Все действия и время созревания проверяются сервером.</p>
 <section><div class="controls"><label>Локальный токен<input id="token" type="password" autocomplete="off"></label>
 <button id="connect" type="button">Открыть хозяйство</button><button id="create" type="button">Создать персонажа</button>
@@ -63,6 +63,7 @@ function render(){
  // Render plot controls only on data refresh; countdown changes do not reset selections.
  const plots=snapshot.plots.map(p=>{
   const box=el("article",undefined,"plot");box.append(el("strong","Грядка "+p.slot));
+  if(p.lease_ends_at!==null)box.append(el("p","Аренда до "+new Date(p.lease_ends_at*1000).toLocaleString("ru-RU"),"muted"));
   const planting=p.planting;const st=planting?state(planting,n):"empty";
   const soil=el("div",planting?names[planting.crop]||planting.crop:"Свободна","soil "+st);box.append(soil);
   const info=el("div",planting?statusNames[st]:"Выберите культуру","muted");
@@ -70,7 +71,7 @@ function render(){
   if(!planting){
    const select=el("select");select.setAttribute("aria-label","Культура для грядки "+p.slot);
    for(const c of crops){const o=el("option",(names[c]||c)+" · семян "+(stock.get(c+"_seed")||0));o.value=c;o.disabled=!(stock.get(c+"_seed")>0);select.append(o);}
-   const button=el("button","Посеять");button.disabled=busy||!!pending||left===0||!(stock.get(select.value+"_seed")>0);button.onclick=()=>send(p.plot_id,{kind:"plant",crop:select.value});
+   const button=el("button","Посеять");button.disabled=busy||!!pending||left===0||(p.lease_ends_at!==null&&p.lease_ends_at<=predictedNow())||!(stock.get(select.value+"_seed")>0);button.onclick=()=>send(p.plot_id,{kind:"plant",crop:select.value});
    select.onchange=()=>{button.disabled=busy||!!pending||left===0||!(stock.get(select.value+"_seed")>0);};
    box.append(select,button);
   }else{

@@ -10,6 +10,7 @@ pub mod disaster;
 pub mod titles;
 pub mod sect;
 pub mod projects;
+pub mod land;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;

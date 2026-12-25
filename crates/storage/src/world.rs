@@ -16,8 +16,9 @@ impl Storage {
             return Err(StorageError::InvalidWindow);
         }
         let rows = sqlx::query_as::<_, (i32, i32, String, String, bool)>(
-            "SELECT x,y,region,land_kind,starter_owner_id IS NOT NULL
-             FROM dao.world_tiles
+            "SELECT x,y,region,land_kind,starter_owner_id IS NOT NULL OR EXISTS(
+               SELECT 1 FROM dao.land_leases l WHERE l.x=t.x AND l.y=t.y AND l.released_at IS NULL)
+             FROM dao.world_tiles t
              WHERE x >= $1 AND x < $2 AND y >= $3 AND y < $4
              ORDER BY y,x",
         )
@@ -42,7 +43,7 @@ impl Storage {
     pub async fn estate(&self, subject: &Subject) -> Result<Option<EstateView>, StorageError> {
         let row = sqlx::query_as::<_, (i32, i32, String, i64)>(
             "SELECT t.x,t.y,t.region,
-                (SELECT count(*) FROM dao.plots p WHERE p.character_id=c.id)
+                (SELECT count(*) FROM dao.active_plots p WHERE p.character_id=c.id)
              FROM dao.world_tiles t JOIN dao.characters c ON c.id=t.starter_owner_id
              WHERE c.subject=$1",
         )
