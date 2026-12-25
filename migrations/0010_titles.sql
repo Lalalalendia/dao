@@ -77,6 +77,7 @@ CREATE FUNCTION dao.mark_productive_day(who bigint,at_second bigint)
 RETURNS void LANGUAGE sql AS $$
     INSERT INTO dao.productive_days(character_id,day_number)
       SELECT id,at_second/86400 FROM dao.characters WHERE id=who AND NOT is_npc
+      AND (SELECT count(*) FROM dao.productive_days WHERE character_id=who)<50
       ON CONFLICT DO NOTHING
 $$;
 
@@ -96,11 +97,16 @@ WITH metrics AS (
 SELECT dao.advance_title(character_id,code,amount,floor(extract(epoch FROM statement_timestamp()))::bigint)
 FROM metrics;
 INSERT INTO dao.productive_days(character_id,day_number)
-SELECT DISTINCT a.character_id,a.occurred_at/86400 FROM (
-    SELECT character_id,occurred_at FROM dao.farm_commands WHERE kind='harvest'
-    UNION ALL SELECT character_id,occurred_at FROM dao.inventory_commands WHERE kind='make_seeds'
-    UNION ALL SELECT character_id,occurred_at FROM dao.cultivation_commands WHERE kind IN ('train','breakthrough','produce')
-) a JOIN dao.characters c ON c.id=a.character_id WHERE NOT c.is_npc
+SELECT character_id,day_number FROM (
+    SELECT d.*,row_number() OVER(PARTITION BY character_id ORDER BY day_number) AS n
+    FROM (
+      SELECT DISTINCT a.character_id,a.occurred_at/86400 AS day_number FROM (
+        SELECT character_id,occurred_at FROM dao.farm_commands WHERE kind='harvest'
+        UNION ALL SELECT character_id,occurred_at FROM dao.inventory_commands WHERE kind='make_seeds'
+        UNION ALL SELECT character_id,occurred_at FROM dao.cultivation_commands WHERE kind IN ('train','breakthrough','produce')
+      ) a JOIN dao.characters c ON c.id=a.character_id WHERE NOT c.is_npc
+    ) d
+) limited WHERE n<=50
 ON CONFLICT DO NOTHING;
 
 CREATE FUNCTION dao.title_farm_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
