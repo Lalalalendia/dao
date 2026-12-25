@@ -46,12 +46,13 @@ pub fn schedule(cycle:i64,warning:i64)->Vec<Scheduled>{
 /// at one full exposure per event. Negative effects on protected seconds
 /// are halved; a later ward cannot undo previous damage. Sum before caps.
 pub fn exposure_bps(effect:i32,seconds:i64,protected:i64,growth:i64)->i64{
+    weighted_exposure(effect,seconds,i128::from(protected.clamp(0,seconds.max(0)))*5000,growth)
+}
+pub fn weighted_exposure(effect:i32,seconds:i64,mitigation_bps_seconds:i128,growth:i64)->i64{
     if seconds<=0||growth<=0{return 0;}
-    // Cap duration before weighting coverage so a fully protected long
-    // exposure is still halved, even when it lasts several growth cycles.
-    let weighted=if effect<0{2*i128::from(seconds)-i128::from(protected.clamp(0,seconds))}else{2*i128::from(seconds)};
-    (i128::from(effect)*i128::from(seconds.min(growth))*weighted
-        /(2*i128::from(seconds)*i128::from(growth))) as i64
+    let total=i128::from(seconds)*10000;
+    let weighted=if effect<0{total-mitigation_bps_seconds.clamp(0,total)}else{total};
+    (i128::from(effect)*i128::from(seconds.min(growth))*weighted/(total*i128::from(growth))) as i64
 }
 pub fn adjusted_yield(base:i32,total_bps:i64)->i32{
     (i64::from(base)*(10000+total_bps).clamp(2000,12500)/10000).max(1) as i32

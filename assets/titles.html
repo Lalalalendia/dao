@@ -1,0 +1,39 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DAO — Титулы</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px)}section,article{background:#23352b;border:1px solid #495a4d;border-radius:12px;padding:16px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.grid article{margin:0}button,input,select{font:inherit;padding:8px 12px;border:1px solid #6b826b;border-radius:7px;max-width:100%}input,select{background:#192a21;color:white}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.muted{color:#b6c3b4;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #495a4d;white-space:nowrap}progress{width:100%;accent-color:#c9dda5}</style></head>
+<body><main><nav><a href="/">DAO</a> · <a href="/farm">Хозяйство</a> · <a href="/cultivation">Культивация</a> · <a href="/disasters">Стихии</a></nav><h1>Титулы и рейтинг</h1>
+<section><div class="row"><input id="token" type="password" placeholder="Локальный токен" aria-label="Локальный токен" autocomplete="off"><button id="open">Открыть титулы</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен.</p><p id="score"></p></section>
+<section><h2>Активные титулы</h2><p class="muted">Три слота. После изменения слот блокируется на 6 часов. Уровень активного титула растёт автоматически.</p><div id="slots" class="grid"></div></section>
+<section><h2>Открытые титулы</h2><div id="earned" class="grid"></div><p id="hidden" class="muted"></p></section>
+<section><h2>Рейтинг мира</h2><div class="row"><label>Профессия <select id="filter"><option value="">Все</option><option value="farmer">Земледелец</option><option value="miner">Рудокоп</option><option value="woodcutter">Лесоруб</option><option value="alchemist">Алхимик</option><option value="artificer">Мастер инструментов</option></select></label><button id="rankRefresh">Обновить</button></div><p class="muted">Ступень × 100 + открытые уровни титулов × 10 + до 50 дней продуктивной деятельности. Торговый оборот и кошелёк не учитываются.</p><p id="rankStatus" role="status"></p><div class="scroll"><table><thead><tr><th>Место</th><th>Персонаж</th><th>Регион</th><th>Профессия</th><th>Ступень</th><th>Очки</th></tr></thead><tbody id="rank"></tbody></table></div></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const roles={farmer:"Земледелец",miner:"Рудокоп",woodcutter:"Лесоруб",alchemist:"Алхимик",artificer:"Мастер инструментов"};
+const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
+let token="",v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/titles",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+function render(){
+ $("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
+ $("score").textContent=v?"Личный рейтинг: "+v.score:"";
+ $("hidden").textContent=v?"Не открыто титулов: "+v.hidden_count:"";
+ $("slots").replaceChildren(...(v?.slots||[]).map(s=>{
+  const a=node("article"),label=node("strong","Слот "+s.slot),select=node("select");
+  select.setAttribute("aria-label","Титул в слоте "+s.slot);
+  const empty=node("option","Пусто");empty.value="";select.append(empty);
+  for(const t of v.earned){if(v.slots.some(x=>x.slot!==s.slot&&x.code===t.code))continue;const o=node("option",t.name+" "+t.tier);o.value=t.code;select.append(o);}
+  select.value=s.code||"";
+  const locked=s.switch_at>v.server_unix_seconds;const b=node("button","Применить");
+  b.disabled=select.disabled=busy||!!pending||locked;
+  b.onclick=()=>send(s.slot,select.value||null);
+  a.append(label,node("p",locked?"Смена после "+new Date(s.switch_at*1000).toLocaleString("ru-RU"):"Можно изменить"),select,b);return a;
+ }));
+ $("earned").replaceChildren(...(v?.earned||[]).map(t=>{const a=node("article");a.append(node("strong",t.name+" · "+t.tier+"/3"),node("p",t.bonus));if(t.next_threshold!==null){const p=node("progress");p.max=t.next_threshold;p.value=t.progress;a.append(node("p",t.progress+" / "+t.next_threshold),p);}else a.append(node("p","Максимальный уровень"));return a;}));
+}
+async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){$("status").textContent=e.message;}finally{busy=false;render();}}
+$("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="";if(t&&t!==token){token=t;pending=null;v=null;}if(!token)throw Error("Введите токен.");v=await api();$("status").textContent="Титулы обновлены.";});
+function execute(){return task(async()=>{if(!pending)return;try{await api(pending);pending=null;v=await api();$("status").textContent="Слот обновлён.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{v=await api();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
+function send(slot,code){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),slot,code};execute();}
+$("retry").onclick=execute;
+async function rank(){const b=$("rankRefresh");b.disabled=true;try{const filter=$("filter").value;const r=await fetch("/api/v1/leaderboard"+(filter?"?profession="+encodeURIComponent(filter):""),{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const rows=await r.json();$("rank").replaceChildren(...rows.map(x=>{const tr=node("tr");for(const v of [x.position,"#"+x.character_id,x.region,roles[x.profession]||"—",x.stage,x.score])tr.append(node("td",v));return tr;}));$("rankStatus").textContent=rows.length?"До 100 участников":"Пока нет участников с очками.";}catch(e){$("rankStatus").textContent=e.message;}finally{b.disabled=false;}}
+$("rankRefresh").onclick=rank;$("filter").onchange=rank;render();rank();
+</script></body></html>

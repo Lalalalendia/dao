@@ -11,14 +11,14 @@ pub(super) async fn harvest(tx:&mut Tx<'_>,id:i64,planting:i64,base:i32,planted:
     // because installation is serialized on the actor row.
     let exposures=sqlx::query_as::<_,(i32,i64,i64)>(
         "SELECT d.crop_bps,LEAST(d.ends_at,$3)-GREATEST(d.starts_at,$2),
-           COALESCE((SELECT sum(GREATEST(0,LEAST(w.ends_at,d.ends_at,$3)-GREATEST(w.starts_at,d.starts_at,$2)))::bigint
+           COALESCE((SELECT sum(GREATEST(0,LEAST(w.ends_at,d.ends_at,$3)-GREATEST(w.starts_at,d.starts_at,$2))*w.mitigation_bps)::bigint
              FROM dao.estate_wards w WHERE w.character_id=$1 AND w.region=c.region
                AND w.starts_at<LEAST(d.ends_at,$3) AND w.ends_at>GREATEST(d.starts_at,$2)),0)
          FROM dao.disaster_events d JOIN dao.characters c ON c.id=$1
          WHERE (d.region IS NULL OR d.region=c.region) AND d.starts_at<$3 AND d.ends_at>$2"
     ).bind(id).bind(planted).bind(at).fetch_all(&mut **tx).await?;
     let bps=exposures.into_iter().map(|(effect,seconds,protected)|
-        rules::exposure_bps(effect,seconds,protected,mature-planted)).sum::<i64>();
+        rules::weighted_exposure(effect,seconds,i128::from(protected),mature-planted)).sum::<i64>();
     let units=rules::adjusted_yield(base,bps);
     if bps!=0{
         sqlx::query("INSERT INTO dao.disaster_harvests(planting_id,character_id,base_yield,actual_yield,exposure_bps,harvested_at)
@@ -88,10 +88,13 @@ impl Storage{
         let at=now(&mut tx).await?;
         let region:String=sqlx::query_scalar("SELECT region FROM dao.characters WHERE id=$1 AND NOT is_npc")
             .bind(id).fetch_optional(&mut *tx).await?.ok_or(StorageError::CharacterMissing)?;
-        let protected_until=sqlx::query_scalar("SELECT max(ends_at) FROM dao.estate_wards WHERE character_id=$1 AND region=$2 AND ends_at>$3")
-            .bind(id).bind(&region).bind(at).fetch_one(&mut *tx).await?;
+        let current=sqlx::query_as::<_,(i64,i32)>("SELECT ends_at,mitigation_bps FROM dao.estate_wards WHERE character_id=$1 AND region=$2 AND ends_at>$3 ORDER BY ends_at DESC LIMIT 1")
+            .bind(id).bind(&region).bind(at).fetch_optional(&mut *tx).await?;
+        let tier=super::titles::active_tier(&mut tx,id,"survivor").await?;
+        let next_mitigation_bps=dao_engine::titles::ward_strength(tier);
         tx.commit().await?;
-        Ok(WardView{region,server_unix_seconds:at,protected_until})
+        Ok(WardView{region,server_unix_seconds:at,protected_until:current.map(|x|x.0),
+          current_mitigation_bps:current.map(|x|x.1),next_mitigation_bps})
     }
     pub async fn install_ward(&self,subject:&Subject,cmd:&WardCommand)->Result<WardReceipt,StorageError>{
         if !valid_request_id(&cmd.request_id){return Err(StorageError::InvalidCommand);}
@@ -114,8 +117,10 @@ impl Storage{
             inventory::consume(&mut tx,id,code,units,Journal{kind:"ward_input",reference:&cmd.request_id,at}).await?;
         }
         let ends_at=at+rules::WARD_SECONDS;
-        sqlx::query("INSERT INTO dao.estate_wards(character_id,request_id,region,starts_at,ends_at) VALUES($1,$2,$3,$4,$5)")
-            .bind(id).bind(&cmd.request_id).bind(region).bind(at).bind(ends_at).execute(&mut *tx).await?;
+        let tier=super::titles::active_tier(&mut tx,id,"survivor").await?;
+        let mitigation=dao_engine::titles::ward_strength(tier);
+        sqlx::query("INSERT INTO dao.estate_wards(character_id,request_id,region,starts_at,ends_at,mitigation_bps) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(id).bind(&cmd.request_id).bind(region).bind(at).bind(ends_at).bind(mitigation).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(WardReceipt{request_id:cmd.request_id.clone(),starts_at:at,ends_at})
     }

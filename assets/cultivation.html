@@ -27,11 +27,12 @@ function render(){
  const canTrain=!block&&!ready&&v.next_threshold!==null&&v.training_used<v.training_limit&&left>=1&&units("rice")>=1&&units("wheat")>=1;
  $("train").disabled=!canTrain;$("fast").disabled=!canTrain||units("pill")<1;
  $("break").disabled=block||!ready||left<2||units("herb")<(v?.stage||0)+2||(v?.stage>0&&units("pill")<1);
- const role=$("recipe").value,n=Number($("runs").value),r=recipes[role],main=v?.profession===role,cost=main?2*n:10;
+ const role=$("recipe").value,n=Number($("runs").value),r=recipes[role],main=v?.profession===role,cost=main?Math.max(n,Math.ceil(2*n*(100-[0,20,35,50][v?.artisan_tier||0])/100)):10;
  const eligible=main||(!!v?.profession&&v.stage>=1&&n===3);
  $("produce").disabled=block||!eligible||left<cost||r.inputs.some(([k,q])=>units(k)<q*n)||(role==="miner"&&v.ore_remaining<r.n*n)||(role==="woodcutter"&&v.wood_remaining<r.n*n);
  $("preview").textContent="Результат: "+r.n*n+" "+names[r.item]+" · труд: "+cost+(r.inputs.length?" · сырьё: "+r.inputs.map(([k,q])=>q*n+" "+names[k]).join(", "):" · из регионального запаса")+(main?"":" · смежное ремесло: ступень 1, ровно 3 повтора");
  if(!v)return;
+ $("fast").textContent="С пилюлей (до +"+(3+v.cultivator_tier)+" опыта)";
  $("stage").textContent="Ступень "+v.stage+" / 5";$("xp").textContent="Опыт: "+v.xp+" / "+(v.next_threshold??200);
  $("progress").max=v.next_threshold??200;$("progress").value=v.xp;
  $("labor").textContent="Труд: "+left+" / "+v.labor_limit+" · тренировок: "+v.training_used+" / "+v.training_limit;

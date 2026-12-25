@@ -48,3 +48,6 @@ Open /cultivation with the local token. Choose a primary profession, train with 
 
 ## Disasters
 Set DAO_DISASTER_ENABLED=1 on the local server to enable the deterministic candidate calendar; open /disasters to see announced events and install a protective ward. The first event starts one day after warning. Existing events remain active until their persisted end time even if scheduling is switched off. No manual public trigger or accelerated time.
+
+## Titles and ranking
+Open /titles. Real completed actions unlock hidden title lines; up to three active titles may grant bounded bonuses. Slot changes have a six-hour cooldown. Ranking excludes NPCs, cash and trading volume. Prior legitimate actions are backfilled during migration.

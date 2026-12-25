@@ -62,9 +62,11 @@ impl Storage{
             .bind(&region).fetch_one(&mut *tx).await?;
         let wood_remaining=sqlx::query_scalar("SELECT remaining FROM dao.profession_deposits WHERE region=$1 AND item_code='wood'")
             .bind(&region).fetch_one(&mut *tx).await?;
+        let artisan_tier=super::titles::active_tier(&mut tx,id,"artisan").await?;
+        let cultivator_tier=super::titles::active_tier(&mut tx,id,"cultivator").await?;
         tx.commit().await?;
         Ok(CultView{region,profession,stage,xp,next_threshold:rules::next_threshold(stage),training_used,
-            training_limit:rules::DAILY_TRAINING,labor_used,labor_limit:DAILY_LABOR,ore_remaining,wood_remaining})
+            training_limit:rules::DAILY_TRAINING,labor_used,labor_limit:DAILY_LABOR,ore_remaining,wood_remaining,artisan_tier,cultivator_tier})
     }
 
     pub async fn cultivation_command(&self,subject:&Subject,cmd:&CultCommand)->Result<CultReceipt,StorageError>{
@@ -92,7 +94,9 @@ impl Storage{
                 profession=Some(p.clone());("choose",0)
             }
             CultAction::Train{accelerated}=>{
-                let gain=rules::training_gain(stage,xp,*accelerated).ok_or(StorageError::BreakthroughRequired)?;
+                let base=rules::training_gain(stage,xp,*accelerated).ok_or(StorageError::BreakthroughRequired)?;
+                let tier=super::titles::active_tier(&mut tx,id,"cultivator").await?;
+                let gain=dao_engine::titles::accelerated_xp(base,tier,*accelerated,rules::next_threshold(stage).unwrap()-xp);
                 let n=sqlx::query("INSERT INTO dao.cultivation_training AS t(character_id,day_number,used)
                   VALUES($1,$2,1) ON CONFLICT(character_id,day_number) DO UPDATE SET used=t.used+1 WHERE t.used<$3")
                     .bind(id).bind(day_number(at)).bind(rules::DAILY_TRAINING).execute(&mut *tx).await?.rows_affected();
@@ -113,7 +117,9 @@ impl Storage{
                 stage+=1;("breakthrough",2)
             }
             CultAction::Produce{profession:p,runs}=>{
-                let (r,labor)=rules::production(profession.as_deref(),stage,p,*runs).ok_or(StorageError::ProfessionLocked)?;
+                let (r,base_labor)=rules::production(profession.as_deref(),stage,p,*runs).ok_or(StorageError::ProfessionLocked)?;
+                let tier=super::titles::active_tier(&mut tx,id,"artisan").await?;
+                let labor=dao_engine::titles::artisan_labor(base_labor,*runs,tier,profession.as_deref()==Some(p.as_str()));
                 if r.extraction{
                     let blocked:bool=sqlx::query_scalar("SELECT dao.disaster_extraction_blocked($1,$2)")
                         .bind(&region).bind(at).fetch_one(&mut *tx).await?;

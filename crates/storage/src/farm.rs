@@ -174,7 +174,9 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
                 let spec = crop(code).ok_or(StorageError::InvalidCommand)?;
                 let profession:Option<String>=sqlx::query_scalar("SELECT profession FROM dao.cultivation WHERE character_id=$1")
                     .bind(id).fetch_optional(&mut **tx).await?.flatten();
-                let yield_units=dao_engine::cultivation::crop_yield(spec.base_yield,profession.as_deref());
+                let base_yield=dao_engine::cultivation::crop_yield(spec.base_yield,profession.as_deref());
+                let tier=super::titles::active_tier(tx,id,"farmer").await?;
+                let yield_units=dao_engine::titles::farmer_yield(base_yield,tier);
                 let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
                 spend_labor(tx, id, now, ACTION_LABOR).await?;
                 let used = inventory::consume(tx, id, spec.seed_code, 1,

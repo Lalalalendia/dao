@@ -13,6 +13,7 @@ pub struct WeatherView{
 #[derive(Debug,Clone,PartialEq,Eq,Serialize)]
 pub struct WardView{
     pub region:String,pub server_unix_seconds:i64,pub protected_until:Option<i64>,
+    pub current_mitigation_bps:Option<i32>,pub next_mitigation_bps:i32,
 }
 #[derive(Debug,Clone,Deserialize)]
 #[serde(deny_unknown_fields)]
