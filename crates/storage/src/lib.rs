@@ -8,6 +8,7 @@ mod inventory;
 mod market;
 mod npc;
 mod cultivation;
+mod disaster;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -41,6 +42,8 @@ pub enum StorageError {
     BreakthroughRequired,
     BreakthroughNotReady,
     DepositExhausted,
+    WardActive,
+    ExtractionBlocked,
 }
 
 impl From<sqlx::Error> for StorageError {
