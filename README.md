@@ -51,3 +51,6 @@ Set DAO_DISASTER_ENABLED=1 on the local server to enable the deterministic candi
 
 ## Titles and ranking
 Open /titles. Real completed actions unlock hidden title lines; up to three active titles may grant bounded bonuses. Slot changes have a six-hour cooldown. Ranking excludes NPCs, cash and trading volume. Prior legitimate actions are backfilled during migration.
+
+## Sects
+Open /sects. Found or join a local group, make optional non-refundable contributions, and claim limited food rations. Treasury spending and other material use require later collective projects; there is no unrestricted cash/material withdrawal. Leaving has a 24-hour rejoin cooldown.
