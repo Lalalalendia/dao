@@ -192,7 +192,9 @@ pub(super) async fn inventory_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&Inventor
             spend_labor(tx,id,at,recipe.labor).await?;
             consume(tx,id,recipe.input,recipe.input_units,
                 Journal{kind:"seed_input",reference:&cmd.request_id,at}).await?;
-            let expiry=at.checked_add(SEED_SHELF_SECONDS).ok_or(StorageError::InventoryInvariant)?;
+            let tier=super::titles::active_tier(tx,id,"seedkeeper").await?;
+            let shelf=dao_engine::titles::seed_shelf(SEED_SHELF_SECONDS,tier);
+            let expiry=at.checked_add(shelf).ok_or(StorageError::InventoryInvariant)?;
             let origin=format!("seed:{id}:{}",cmd.request_id);
             let batch=create_batch(tx,id,recipe.output,recipe.output_units,at,Some(expiry),&origin,
                 Journal{kind:"seed_output",reference:&cmd.request_id,at}).await?;

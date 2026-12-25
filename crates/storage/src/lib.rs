@@ -9,6 +9,7 @@ mod market;
 mod npc;
 mod cultivation;
 mod disaster;
+mod titles;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -44,6 +45,9 @@ pub enum StorageError {
     DepositExhausted,
     WardActive,
     ExtractionBlocked,
+    TitleLocked,
+    TitleSlotBusy,
+    TitleAlreadyEquipped,
 }
 
 impl From<sqlx::Error> for StorageError {

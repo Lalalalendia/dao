@@ -18,6 +18,7 @@ mod market;
 mod npc;
 mod cultivation;
 mod disaster;
+mod titles;
 
 #[derive(Clone)]
 struct AppState {
@@ -85,6 +86,9 @@ async fn main() {
         .route("/npc", get(npc::page))
         .route("/cultivation", get(cultivation::page))
         .route("/disasters", get(disaster::page))
+        .route("/titles", get(titles::page))
+        .route("/api/v1/titles", get(titles::view).post(titles::equip))
+        .route("/api/v1/leaderboard", get(titles::leaderboard))
         .route("/api/v1/disasters", get(disaster::weather))
         .route("/api/v1/ward", get(disaster::ward).post(disaster::install))
         .route("/api/v1/cultivation", get(cultivation::view))
@@ -158,6 +162,9 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CultivationLimit => (StatusCode::CONFLICT, "daily training limit reached").into_response(),
         StorageError::BreakthroughRequired => (StatusCode::CONFLICT, "breakthrough required or maximum stage").into_response(),
         StorageError::BreakthroughNotReady => (StatusCode::CONFLICT, "breakthrough not available").into_response(),
+        StorageError::TitleLocked => (StatusCode::CONFLICT, "title not earned").into_response(),
+        StorageError::TitleSlotBusy => (StatusCode::CONFLICT, "title slot cooling down").into_response(),
+        StorageError::TitleAlreadyEquipped => (StatusCode::CONFLICT, "title already equipped").into_response(),
         StorageError::WardActive => (StatusCode::CONFLICT, "ward already active").into_response(),
         StorageError::ExtractionBlocked => (StatusCode::CONFLICT, "extraction suspended by disaster").into_response(),
         StorageError::DepositExhausted => (StatusCode::CONFLICT, "regional deposit exhausted").into_response(),
