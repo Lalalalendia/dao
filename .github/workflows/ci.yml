@@ -49,6 +49,7 @@ jobs:
       - run: cargo test -p dao-storage --test inventory -- --ignored
       - run: cargo test -p dao-storage --test market -- --ignored
       - run: cargo test -p dao-storage --test logistics -- --ignored
+      - run: cargo test -p dao-storage --test cultivation -- --ignored
       - name: Create isolated upgrade database
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_upgrade_test'
       - run: cargo test -p dao-storage --test inventory_upgrade -- --ignored
@@ -87,6 +88,7 @@ jobs:
           python3 scripts/farm_smoke.py
           python3 scripts/inventory_smoke.py
           python3 scripts/market_smoke.py
+          python3 scripts/cultivation_smoke.py
       - name: NPC-enabled HTTP server
         shell: bash
         env:

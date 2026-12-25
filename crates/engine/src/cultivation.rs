@@ -25,7 +25,7 @@ pub fn crop_yield(base:i32,primary:Option<&str>)->i32{
 pub fn production(primary:Option<&str>,stage:i32,role:&str,runs:i32)->Option<(Recipe,i32)>{
     let r=recipe(role)?;
     let labor=if primary==Some(role)&&(1..=3).contains(&runs){r.labor*runs}
-      else if primary.is_some_and(valid_profession)&&stage>=1&&runs==3{10}
+      else if primary!=Some(role)&&primary.is_some_and(valid_profession)&&stage>=1&&runs==3{10}
       else{return None;};
     Some((r,labor))
 }
