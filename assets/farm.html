@@ -71,8 +71,8 @@ function render(){
   if(!planting){
    const select=el("select");select.setAttribute("aria-label","Культура для грядки "+p.slot);
    for(const c of crops){const o=el("option",(names[c]||c)+" · семян "+(stock.get(c+"_seed")||0));o.value=c;o.disabled=!(stock.get(c+"_seed")>0);select.append(o);}
-   const button=el("button","Посеять");button.disabled=busy||!!pending||left===0||(p.lease_ends_at!==null&&p.lease_ends_at<=predictedNow())||!(stock.get(select.value+"_seed")>0);button.onclick=()=>send(p.plot_id,{kind:"plant",crop:select.value});
-   select.onchange=()=>{button.disabled=busy||!!pending||left===0||!(stock.get(select.value+"_seed")>0);};
+   const button=el("button","Посеять");button.dataset.action=String(p.plot_id);button.disabled=busy||!!pending||left===0||(p.lease_ends_at!==null&&p.lease_ends_at<=predictedNow())||!(stock.get(select.value+"_seed")>0);button.onclick=()=>send(p.plot_id,{kind:"plant",crop:select.value});
+   select.onchange=()=>{button.disabled=busy||!!pending||left===0||(p.lease_ends_at!==null&&p.lease_ends_at<=predictedNow())||!(stock.get(select.value+"_seed")>0);};
    box.append(select,button);
   }else{
    const button=el("button",st==="spoiled"?"Очистить":st==="ready"?"Собрать":"Созревает");
@@ -90,7 +90,9 @@ function tick(){
  if(!snapshot)return;
  const n=predictedNow(),left=snapshot.labor_limit-snapshot.labor_used;
  $("reset").textContent="До обновления: "+duration(snapshot.next_labor_reset_at-n)+" · UTC · посев и сбор: 1 очко."+(n>=snapshot.next_labor_reset_at?" Обновите хозяйство.":"");
- for(const p of snapshot.plots){if(!p.planting)continue;const a=p.planting,st=state(a,n);
+ for(const p of snapshot.plots){
+  if(p.lease_ends_at!==null&&p.lease_ends_at<=n){const info=document.querySelector('[data-plot="'+p.plot_id+'"]'),button=document.querySelector('[data-action="'+p.plot_id+'"]');if(info)info.textContent="Срок аренды истёк. Обновите хозяйство.";if(button){button.disabled=true;button.textContent="Аренда завершена";}continue;}
+  if(!p.planting)continue;const a=p.planting,st=state(a,n);
   const info=document.querySelector('[data-plot="'+p.plot_id+'"]'),button=document.querySelector('[data-action="'+p.plot_id+'"]');
   if(!info||!button)continue;info.textContent=statusNames[st]+(st==="growing"?" · "+duration(a.mature_at-n):st==="ready"?" · до порчи "+duration(a.expires_at-n):"");
   info.previousElementSibling.className="soil "+st;
