@@ -7,7 +7,7 @@ use dao_engine::disaster::DAY;
 fn command(key:&str,action:SectAction)->SectCommand{SectCommand{request_id:key.into(),action}}
 fn create(key:&str,name:&str)->SectCommand{command(key,SectAction::Create{name:name.into()})}
 fn join(key:&str,id:i64)->SectCommand{command(key,SectAction::Join{sect_id:id})}
-fn build(key:&str)->SectCommand{command(key,SectAction::BuildWard)}
+fn build(key:&str)->SectCommand{command(key,SectAction::BuildWard{})}
 fn repair(key:&str,event_id:i64)->SectCommand{command(key,SectAction::RepairRoute{event_id})}
 async fn issue(s:&Storage,a:&Subject,c:SectCommand)->SectReceipt{
     s.sect_command(a,&c).await.unwrap()
@@ -161,7 +161,7 @@ async fn paid_collective_work_wards_repair_races_and_conservation(){
     assert!(s.leaderboard(None).await.unwrap().is_empty(),"work and donations are not individual title points");
     issue(&s,&c,join("project-late-join-001",id)).await;
     assert_eq!(coverage(&p,cv.character_id,start,start+60).await,0);
-    issue(&s,&b,command("project-member-exit1",SectAction::Leave)).await;
+    issue(&s,&b,command("project-member-exit1",SectAction::Leave{})).await;
     assert_eq!(coverage(&p,bv.character_id,start,start+60).await,300000);
     assert_eq!(harvest(&s,&p,&a,start,"project-protected").await,8);
     assert_eq!(harvest(&s,&p,&c,start,"project-unprotected").await,6);

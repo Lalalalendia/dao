@@ -53,6 +53,8 @@ call("/api/v1/sect", work, token=None, expected=401)
 call("/api/v1/sect", work, expected=409)
 call("/api/v1/sect", {"request_id":"http-sect-repair-0001","action":{"kind":"repair_route","event_id":1}}, expected=409)
 call("/api/v1/sect", {"request_id":"http-sect-fake-pay-01","action":{"kind":"build_ward","wage_minor":1000}}, expected=422)
+for kind in ("leave", "discard_expired"):
+    call("/api/v1/sect", {"request_id":"http-sect-extra-"+kind,"action":{"kind":kind,"extra":1}}, expected=422)
 assert call("/api/v1/sect")["home"]["treasury_minor"] == 1500
 assert call("/api/v1/sect-rank", token=None) == []
 call("/api/v1/sect", {"request_id": "http-sect-leave-00001", "action": {"kind": "leave"}})

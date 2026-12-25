@@ -10,13 +10,13 @@ fn key(a:&SectAction)->Result<String,StorageError>{
     Ok(match a{
         SectAction::Create{name} if rules::valid_name(name)=>format!("create:{name}"),
         SectAction::Join{sect_id} if *sect_id>0=>format!("join:{sect_id}"),
-        SectAction::Leave=>"leave".into(),
+        SectAction::Leave{}=>"leave".into(),
         SectAction::TransferLeader{character_id} if *character_id>0=>format!("leader:{character_id}"),
         SectAction::DonateMoney{amount_minor} if (1..=rules::DONATION_DAY_CAP).contains(amount_minor)=>format!("money:{amount_minor}"),
         SectAction::DonateGoods{batch_id,quantity} if *batch_id>0&&(1..=200).contains(quantity)=>format!("goods:{batch_id}:{quantity}"),
         SectAction::ClaimRation{batch_id,quantity} if *batch_id>0&&(1..=rules::RATION_DAY_CAP).contains(quantity)=>format!("ration:{batch_id}:{quantity}"),
-        SectAction::DiscardExpired=>"discard".into(),
-        SectAction::BuildWard=>"build_ward".into(),
+        SectAction::DiscardExpired{}=>"discard".into(),
+        SectAction::BuildWard{}=>"build_ward".into(),
         SectAction::RepairRoute{event_id} if *event_id>0=>format!("repair_route:{event_id}"),
         _=>return Err(StorageError::InvalidCommand),
     })
@@ -127,7 +127,7 @@ impl Storage{
         let mut tx=self.pool.begin().await?;
         // A project may change route quotes. Always acquire the market
         // lock before the sect lock, never while holding an actor lock.
-        if matches!(&cmd.action,SectAction::BuildWard|SectAction::RepairRoute{..}){
+        if matches!(&cmd.action,SectAction::BuildWard{}|SectAction::RepairRoute{..}){
             sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *tx).await?;
         }
         sqlx::query("SELECT pg_advisory_xact_lock(3419326)").execute(&mut *tx).await?;
@@ -169,7 +169,7 @@ impl Storage{
                     .bind(s).fetch_one(&mut *tx).await?;
                 if home!=region{return Err(StorageError::SectPermission);}
                 let kind=match a{
-                    SectAction::Leave=>{
+                    SectAction::Leave{}=>{
                         if leader==Some(id){
                             let count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.sect_members WHERE sect_id=$1")
                                 .bind(s).fetch_one(&mut *tx).await?;
@@ -201,10 +201,10 @@ impl Storage{
                         units=*quantity;shared=Some(*batch_id);
                         personal=Some(ration(&mut tx,id,s,*batch_id,units,k,at).await?);"claim_ration"
                     }
-                    SectAction::DiscardExpired=>{units=discard(&mut tx,id,s,k,at).await?;"discard_expired"}
-                    SectAction::BuildWard|SectAction::RepairRoute{..}=>{
+                    SectAction::DiscardExpired{}=>{units=discard(&mut tx,id,s,k,at).await?;"discard_expired"}
+                    SectAction::BuildWard{}|SectAction::RepairRoute{..}=>{
                         let (name,event)=match a{
-                            SectAction::BuildWard=>("build_ward",None),
+                            SectAction::BuildWard{}=>("build_ward",None),
                             SectAction::RepairRoute{event_id}=>("repair_route",Some(*event_id)),
                             _=>unreachable!(),
                         };

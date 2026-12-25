@@ -5,10 +5,10 @@ pub struct SectCommand{pub request_id:String,pub action:SectAction}
 #[derive(Debug,Clone,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 pub enum SectAction{
-    Create{name:String},Join{sect_id:i64},Leave,TransferLeader{character_id:i64},
+    Create{name:String},Join{sect_id:i64},Leave{},TransferLeader{character_id:i64},
     DonateMoney{amount_minor:i64},DonateGoods{batch_id:i64,quantity:i32},
-    ClaimRation{batch_id:i64,quantity:i32},DiscardExpired,
-    BuildWard,RepairRoute{event_id:i64},
+    ClaimRation{batch_id:i64,quantity:i32},DiscardExpired{},
+    BuildWard{},RepairRoute{event_id:i64},
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize)]
 pub struct SectReceipt{
