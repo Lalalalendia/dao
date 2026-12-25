@@ -10,6 +10,7 @@ mod npc;
 mod cultivation;
 mod disaster;
 mod titles;
+mod sect;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -48,6 +49,11 @@ pub enum StorageError {
     TitleLocked,
     TitleSlotBusy,
     TitleAlreadyEquipped,
+    SectMembership,
+    SectPermission,
+    SectLimit,
+    SectNameTaken,
+    SectMissing,
 }
 
 impl From<sqlx::Error> for StorageError {

@@ -1,0 +1,45 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DAO — Секты</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px)}section,article{background:#23352b;border:1px solid #495a4d;border-radius:12px;padding:16px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.grid article{margin:0}button,input,select{font:inherit;padding:8px 12px;border:1px solid #6b826b;border-radius:7px;max-width:100%}input,select{background:#192a21;color:white}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.muted{color:#b6c3b4;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}label{display:grid;gap:4px}</style></head>
+<body><main><nav><a href="/">DAO</a> · <a href="/farm">Хозяйство</a> · <a href="/storage">Склад</a> · <a href="/market">Биржа</a></nav><h1>Секты</h1>
+<p>Добровольные объединения одного региона. До 20 участников. Взносы общие, не возвращаются при выходе. Казну нельзя вывести, даже главе. Из склада сейчас доступны только продовольственные пайки; прочие материалы резервируются для будущих коллективных работ.</p>
+<section><div class="row"><input id="token" type="password" placeholder="Локальный токен" aria-label="Локальный токен" autocomplete="off"><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен для управления.</p></section>
+<section id="new" hidden><h2>Создать секту</h2><p>Первоначальный взнос: 10 камней в общую казну.</p><div class="row"><label>Название<input id="name" maxlength="40"></label><button id="create">Создать</button></div></section>
+<section><h2>Список сект</h2><button id="refresh">Обновить список</button><div id="list" class="grid"></div></section>
+<section id="home" hidden><h2 id="sectName"></h2><p id="stats"></p><div class="row"><label>Взнос (камни)<input id="money" type="number" min=".01" max="5" step=".01" value="1"></label><button id="donate">Внести</button><button id="leave">Выйти</button></div><p id="limits" class="muted"></p><h3>Участники</h3><div id="members" class="grid"></div><h3>Внести товары</h3><div class="row"><label>Личная партия<select id="personal"></select></label><label>Количество<input id="qty" type="number" min="1" max="200" value="1"></label><button id="goods">Пожертвовать</button></div><h3>Общий склад</h3><p class="muted">До 200 единиц и 100 партий. Срок годности не обновляется. Пайки: до 3 единиц риса/пшеницы в сутки на персонажа.</p><button id="discard">Убрать просроченные</button><div id="batches" class="grid"></div></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
+const date=n=>new Date(n*1000).toLocaleString("ru-RU");
+const items={rice:"рис",wheat:"пшеница",herb:"трава",bamboo:"бамбук",rice_seed:"семена риса",wheat_seed:"семена пшеницы",herb_seed:"семена травы",bamboo_seed:"семена бамбука",ore:"руда",wood:"древесина",pill:"пилюли",tool:"инструменты"};
+let token="",v=null,stock=null,rows=[],busy=false,pending=null;
+async function api(path,body,privateRead=true){const h=privateRead?{Authorization:"Bearer "+token}:{};if(body)h["Content-Type"]="application/json";const r=await fetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
+function render(){const block=busy||!!pending,home=v?.home,canJoin=!!v&&!home&&v.rejoin_at<=v.server_unix_seconds&&!block;
+ $("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;$("new").hidden=!v||!!home;$("create").disabled=!canJoin;$("home").hidden=!home;
+ $("list").replaceChildren(...rows.map(s=>{const a=node("article");a.append(node("strong",s.name),node("p",s.region+" · "+s.members+"/20"+(s.dormant?" · неактивна":"")),button("Вступить",()=>send({kind:"join",sect_id:s.sect_id}),!canJoin||s.region!==v?.region||s.members>=20));return a;}));
+ if(!home)return;
+ $("sectName").textContent=home.summary.name+(home.leader?" · глава":"");
+ $("stats").textContent="Казна "+(home.treasury_minor/100).toFixed(2)+" / 120 камней · склад "+home.stock_units+" / 200";
+ $("limits").textContent="Остаток взноса сегодня "+(v.donation_remaining_minor/100).toFixed(2)+" камня · паёк "+v.ration_remaining;
+ $("donate").disabled=block||v.donation_remaining_minor<=0;$("leave").disabled=block||(home.leader&&home.members.length>1);$("discard").disabled=block;
+ $("members").replaceChildren(...home.members.map(m=>{const a=node("article");a.append(node("p","#"+m.character_id+(m.leader?" · глава":"")));if(home.leader&&!m.leader)a.append(button("Передать руководство",()=>{if(confirm("Передать руководство?"))send({kind:"transfer_leader",character_id:m.character_id});},block));return a;}));
+ const old=$("personal").value;
+ $("personal").replaceChildren(...(stock?.batches||[]).filter(b=>!b.expired&&b.available_at===null&&b.quantity>b.reserved_units).map(b=>{const o=node("option","#"+b.batch_id+" · "+(items[b.item_code]||b.item_code)+" × "+(b.quantity-b.reserved_units));o.value=b.batch_id;return o;}));
+ if(Array.from($("personal").options).some(o=>o.value===old))$("personal").value=old;
+ $("goods").disabled=block||!$("personal").value;
+ $("batches").replaceChildren(...home.batches.map(b=>{const a=node("article");a.append(node("strong",(items[b.item_code]||b.item_code)+" × "+b.quantity),node("p",b.expired?"Просрочено":b.expires_at===null?"Без срока":"Годен до "+date(b.expires_at)));if(["rice","wheat"].includes(b.item_code)&&!b.expired)a.append(button("Взять паёк",()=>send({kind:"claim_ration",batch_id:b.batch_id,quantity:Math.min(b.quantity,v.ration_remaining)}),block||v.ration_remaining<=0));return a;}));
+}
+async function load(){v=await api("/api/v1/sect");stock=await api("/api/v1/storage");rows=await api("/api/v1/sects",null,false);}
+async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){$("status").textContent=e.message;}finally{busy=false;render();}}
+$("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="";if(t&&t!==token){token=t;pending=null;v=null;stock=null;}if(!token)throw Error("Введите токен.");await load();$("status").textContent=v.rejoin_at>v.server_unix_seconds?"Новое вступление после "+date(v.rejoin_at):"Данные обновлены.";});
+$("refresh").onclick=()=>task(async()=>{rows=await api("/api/v1/sects",null,false);});
+function execute(){return task(async()=>{if(!pending)return;try{await api("/api/v1/sect",pending);pending=null;await load();$("status").textContent="Операция выполнена.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{await load();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
+function send(action){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),action};execute();}
+$("retry").onclick=execute;
+$("create").onclick=()=>{if(confirm("Внести 10 камней в общую казну без возврата?"))send({kind:"create",name:$("name").value.trim()});};
+$("donate").onclick=()=>{if(confirm("Взнос не возвращается. Подтвердить?"))send({kind:"donate_money",amount_minor:Math.round(Number($("money").value)*100)});};
+$("goods").onclick=()=>{if(confirm("Передать товар в общую собственность?"))send({kind:"donate_goods",batch_id:Number($("personal").value),quantity:Number($("qty").value)});};
+$("leave").onclick=()=>{if(confirm("Выйти без возврата взносов? Следующее вступление через сутки."))send({kind:"leave"});};
+$("discard").onclick=()=>send({kind:"discard_expired"});render();$("refresh").click();
+</script></body></html>

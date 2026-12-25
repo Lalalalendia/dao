@@ -19,6 +19,7 @@ mod npc;
 mod cultivation;
 mod disaster;
 mod titles;
+mod sect;
 
 #[derive(Clone)]
 struct AppState {
@@ -87,6 +88,9 @@ async fn main() {
         .route("/cultivation", get(cultivation::page))
         .route("/disasters", get(disaster::page))
         .route("/titles", get(titles::page))
+        .route("/sects", get(sect::page))
+        .route("/api/v1/sects", get(sect::list))
+        .route("/api/v1/sect", get(sect::view).post(sect::command))
         .route("/api/v1/titles", get(titles::view).post(titles::equip))
         .route("/api/v1/leaderboard", get(titles::leaderboard))
         .route("/api/v1/disasters", get(disaster::weather))
@@ -162,6 +166,9 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CultivationLimit => (StatusCode::CONFLICT, "daily training limit reached").into_response(),
         StorageError::BreakthroughRequired => (StatusCode::CONFLICT, "breakthrough required or maximum stage").into_response(),
         StorageError::BreakthroughNotReady => (StatusCode::CONFLICT, "breakthrough not available").into_response(),
+        StorageError::SectMissing => (StatusCode::NOT_FOUND, "sect not found").into_response(),
+        StorageError::SectPermission => (StatusCode::FORBIDDEN, "sect permission denied").into_response(),
+        StorageError::SectMembership | StorageError::SectLimit | StorageError::SectNameTaken => (StatusCode::CONFLICT, "sect membership or limit conflict").into_response(),
         StorageError::TitleLocked => (StatusCode::CONFLICT, "title not earned").into_response(),
         StorageError::TitleSlotBusy => (StatusCode::CONFLICT, "title slot cooling down").into_response(),
         StorageError::TitleAlreadyEquipped => (StatusCode::CONFLICT, "title already equipped").into_response(),
