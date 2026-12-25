@@ -1,6 +1,6 @@
 //! NPC turns are transactions over the same locked command handlers as players.
 //! No hidden mint, stock refill, artificial buyback or client-provided clock.
-use super::{farm::{self,now,spend_labor},inventory::{self,Journal},market,grant,Storage,StorageError};
+use super::{farm::{self,now},inventory::{self,Journal},market,grant,Storage,StorageError};
 use dao_contracts::{
     farm::{FarmAction,FarmCommand},
     inventory::{InventoryAction,InventoryCommand},
@@ -122,14 +122,8 @@ async fn profession(tx:&mut Tx<'_>,t:&mut Turn,p:Profile,deposit:&mut i32)->Resu
     }
     // Keep at least one unit of the staple used by alchemy.
     if p.role=="alchemist"&&quantity(&stock,"rice")<2{return Ok(0);}
-    spend_labor(tx,t.id,t.at,r.labor).await?;
     let key=t.key();
-    for &(code,n) in r.inputs{
-        inventory::consume(tx,t.id,code,n,Journal{kind:"npc_input",reference:&key,at:t.at}).await?;
-    }
-    let expires=if r.shelf==0{None}else{Some(t.at+r.shelf)};
-    inventory::create_batch(tx,t.id,r.output,r.units,t.at,expires,&format!("production:{key}"),
-        Journal{kind:"npc_production",reference:&key,at:t.at}).await?;
+    super::cultivation::produce(tx,t.id,r,1,r.labor,t.at,&key,true).await?;
     if r.extraction{*deposit-=r.units;}
     Ok(r.units)
 }

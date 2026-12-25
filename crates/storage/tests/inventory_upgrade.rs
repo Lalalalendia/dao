@@ -66,7 +66,7 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
          VALUES($1,'upgrade-old-plant-0001',$2,'plant:rice',$3,'plant','rice','rice_seed',-1,$4,$5)"
     ).bind(id).bind(plot).bind(planting).bind(seed_id).bind(now).execute(&pool).await.unwrap();
 
-    // Real new storage migrator must apply 0004 through 0007, preserving old rows.
+    // Real new storage migrator must apply 0004 through 0008, preserving old rows.
     let store=Storage::connect(&url).await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let who=Subject::verified_external("upgrade","player").unwrap();
@@ -74,6 +74,9 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     let npc:bool=sqlx::query_scalar("SELECT is_npc FROM dao.characters WHERE id=$1")
         .bind(id).fetch_one(&pool).await.unwrap();
     assert!(!npc);
+    let cult=store.cultivation(&who).await.unwrap();
+    assert_eq!((cult.stage,cult.xp,cult.profession),(0,0,None));
+    assert_eq!((cult.ore_remaining,cult.wood_remaining),(7200,7200));
     let before=store.inventory(&who,0).await.unwrap();
     assert_eq!(before.batches.len(),3);
     assert!(before.batches.iter().all(|b|b.reserved_units==0));
@@ -103,7 +106,7 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     assert_eq!(history.movements.len(),5);
     let versions:Vec<i64>=sqlx::query_scalar("SELECT version FROM public._sqlx_migrations WHERE success ORDER BY version")
         .fetch_all(&pool).await.unwrap();
-    assert_eq!(versions,vec![1,2,3,4,5,6,7]);
+    assert_eq!(versions,vec![1,2,3,4,5,6,7,8]);
     let bad:i64=sqlx::query_scalar(
         "WITH m AS (SELECT batch_id,sum(delta) AS q FROM dao.inventory_movements GROUP BY batch_id)
          SELECT count(*) FROM m FULL JOIN dao.inventory_batches b ON b.id=m.batch_id

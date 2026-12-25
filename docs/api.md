@@ -66,3 +66,11 @@ New orders are global; orders already open before migration retain local-only sc
 
 ## NPC-01
 GET /npc is the local world population view. GET /api/v1/npcs returns the 14 internal agent slots (or empty array when never bootstrapped), region, profession, primary crop, turn count, schedule, missed rations and remaining extraction reserve. No account IDs, private balances, credentials or command endpoint are exposed. Player commands still use the fixed authenticated local demo subject. External identity adapters cannot construct the reserved npc namespace. `DAO_NPC_ENABLED=1` enables bootstrap and scheduling on the local server.
+
+## CULT-01
+GET /cultivation: local UI. Authenticated GET /api/v1/cultivation: profession (null until chosen), stage 0–5, XP, next threshold, current labor/training limits and regional player extraction reserves. POST /api/v1/cultivation/command: request_id (16–64 ASCII letters/digits/hyphen/underscore) plus one action:
+- {"kind":"choose","profession":"farmer"} (one permanent choice)
+- {"kind":"train","accelerated":false} (or true)
+- {"kind":"breakthrough"}
+- {"kind":"produce","profession":"miner","runs":3}
+All decisions use DB time; no arbitrary XP, input, yield or actor fields. Same successful ID/action returns historical receipt; changed action under same ID returns 409. Invalid input 400, unauthenticated 401 for valid JSON, missing character 404; blocked progression, missing goods, exhausted labor/deposit or changed profession 409. NPC identities cannot use player cultivation.
