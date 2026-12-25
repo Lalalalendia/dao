@@ -13,3 +13,9 @@ pub(super) async fn command(State(s):State<AppState>,headers:HeaderMap,Json(cmd)
     if !authorized(&headers,&s.token){return StatusCode::UNAUTHORIZED.into_response();}
     match s.store.sect_command(&Subject::local_demo(),&cmd).await{Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e)}
 }
+
+pub(super) async fn rank(State(s):State<AppState>)->Response{
+    match s.store.sect_rank().await{
+        Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e),
+    }
+}

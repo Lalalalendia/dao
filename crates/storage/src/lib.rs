@@ -11,6 +11,7 @@ mod cultivation;
 mod disaster;
 mod titles;
 mod sect;
+mod sect_projects;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -54,6 +55,7 @@ pub enum StorageError {
     SectLimit,
     SectNameTaken,
     SectMissing,
+    ProjectUnavailable,
 }
 
 impl From<sqlx::Error> for StorageError {

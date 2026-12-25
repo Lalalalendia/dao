@@ -9,6 +9,7 @@ pub mod cultivation;
 pub mod disaster;
 pub mod titles;
 pub mod sect;
+pub mod projects;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;

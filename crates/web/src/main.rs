@@ -90,6 +90,7 @@ async fn main() {
         .route("/titles", get(titles::page))
         .route("/sects", get(sect::page))
         .route("/api/v1/sects", get(sect::list))
+        .route("/api/v1/sect-rank", get(sect::rank))
         .route("/api/v1/sect", get(sect::view).post(sect::command))
         .route("/api/v1/titles", get(titles::view).post(titles::equip))
         .route("/api/v1/leaderboard", get(titles::leaderboard))
@@ -166,6 +167,7 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CultivationLimit => (StatusCode::CONFLICT, "daily training limit reached").into_response(),
         StorageError::BreakthroughRequired => (StatusCode::CONFLICT, "breakthrough required or maximum stage").into_response(),
         StorageError::BreakthroughNotReady => (StatusCode::CONFLICT, "breakthrough not available").into_response(),
+        StorageError::ProjectUnavailable => (StatusCode::CONFLICT, "no eligible collective work").into_response(),
         StorageError::SectMissing => (StatusCode::NOT_FOUND, "sect not found").into_response(),
         StorageError::SectPermission => (StatusCode::FORBIDDEN, "sect permission denied").into_response(),
         StorageError::SectMembership | StorageError::SectLimit | StorageError::SectNameTaken => (StatusCode::CONFLICT, "sect membership or limit conflict").into_response(),
