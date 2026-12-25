@@ -43,6 +43,7 @@ jobs:
       DAO_DISASTER_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_disaster_test
       DAO_TITLE_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_title_test
       DAO_SECT_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_sect_test
+      DAO_PROJECT_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_project_test
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -69,6 +70,9 @@ jobs:
       - name: Create isolated sect world
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_sect_test'
       - run: cargo test -p dao-storage --test sect -- --ignored
+      - name: Create isolated collective project world
+        run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_project_test'
+      - run: cargo test -p dao-storage --test sect_projects -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
