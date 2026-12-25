@@ -39,6 +39,8 @@ jobs:
       DAO_UPGRADE_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_upgrade_test
       DAO_NPC_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_npc_test
       DAO_NPC_ENABLED: "0"
+      DAO_DISASTER_ENABLED: "0"
+      DAO_DISASTER_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_disaster_test
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -56,6 +58,9 @@ jobs:
       - name: Create isolated NPC world
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_npc_test'
       - run: cargo test -p dao-storage --test npc -- --ignored
+      - name: Create isolated disaster world
+        run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_disaster_test'
+      - run: cargo test -p dao-storage --test disaster -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
@@ -89,6 +94,7 @@ jobs:
           python3 scripts/inventory_smoke.py
           python3 scripts/market_smoke.py
           python3 scripts/cultivation_smoke.py
+          python3 scripts/disaster_smoke.py
       - name: NPC-enabled HTTP server
         shell: bash
         env:

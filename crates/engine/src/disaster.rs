@@ -47,8 +47,11 @@ pub fn schedule(cycle:i64,warning:i64)->Vec<Scheduled>{
 /// are halved; a later ward cannot undo previous damage. Sum before caps.
 pub fn exposure_bps(effect:i32,seconds:i64,protected:i64,growth:i64)->i64{
     if seconds<=0||growth<=0{return 0;}
-    let weighted=if effect<0{seconds*2-protected.clamp(0,seconds)}else{seconds*2};
-    i64::from(effect)*weighted.min(growth*2)/(growth*2)
+    // Cap duration before weighting coverage so a fully protected long
+    // exposure is still halved, even when it lasts several growth cycles.
+    let weighted=if effect<0{2*i128::from(seconds)-i128::from(protected.clamp(0,seconds))}else{2*i128::from(seconds)};
+    (i128::from(effect)*i128::from(seconds.min(growth))*weighted
+        /(2*i128::from(seconds)*i128::from(growth))) as i64
 }
 pub fn adjusted_yield(base:i32,total_bps:i64)->i32{
     (i64::from(base)*(10000+total_bps).clamp(2000,12500)/10000).max(1) as i32
@@ -60,6 +63,8 @@ mod tests{
         assert_eq!(exposure_bps(-4000,1800,0,1800),-4000);
         assert_eq!(exposure_bps(-4000,1800,900,1800),-3000);
         assert_eq!(exposure_bps(-4000,900,900,1800),-1000);
+        assert_eq!(exposure_bps(-4000,86400,86400,1800),-2000);
+        assert_eq!(exposure_bps(-4000,86400,43200,1800),-3000);
         assert_eq!(adjusted_yield(10,-7000),3);
         assert_eq!(adjusted_yield(10,-18000),2);
         assert_eq!(adjusted_yield(10,4000),12);
