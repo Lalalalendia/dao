@@ -45,3 +45,6 @@ On a disposable local DAO world, set `DAO_NPC_ENABLED=1` before starting dao-web
 
 ## Cultivation and professions
 Open /cultivation with the local token. Choose a primary profession, train with food (optionally a pill), break through at XP thresholds, and use specialist recipes. Secondary batches unlock at stage 1. Cultivation is voluntary; normal farm access is unchanged. Current regional extraction pools are finite, with no reset.
+
+## Disasters
+Set DAO_DISASTER_ENABLED=1 on the local server to enable the deterministic candidate calendar; open /disasters to see announced events and install a protective ward. The first event starts one day after warning. Existing events remain active until their persisted end time even if scheduling is switched off. No manual public trigger or accelerated time.

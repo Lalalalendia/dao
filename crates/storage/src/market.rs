@@ -15,13 +15,13 @@ struct Order {
 }
 
 impl Order {
-    fn view(self,me:i64,region:&str)->OrderView {
+    fn view(self,me:i64,region:&str,travel_seconds:i64)->OrderView {
         let r=market::route(&self.region,region).expect("known regions");
         let effective_limit_minor=if self.side=="buy" {self.limit_minor-r.freight_unit_minor}
             else {self.limit_minor+r.freight_unit_minor};
         OrderView{order_id:self.id,side:self.side,item_code:self.item_code,region:self.region,
             limit_minor:self.limit_minor,remaining:self.remaining,expires_at:self.expires_at,mine:self.owner_id==me,worldwide:self.worldwide,
-            effective_limit_minor,freight_unit_minor:r.freight_unit_minor,travel_seconds:r.travel_seconds}
+            effective_limit_minor,freight_unit_minor:r.freight_unit_minor,travel_seconds}
     }
 }
 const COLS:&str="id,owner_id,region,side,item_code,batch_id,limit_minor,remaining,reserved_minor,expires_at,status,worldwide";
@@ -126,12 +126,13 @@ async fn counterparty(tx:&mut Tx<'_>,o:&Order,at:i64)->Result<Option<Order>,Stor
       JOIN dao.market_routes r ON
         r.from_region=CASE WHEN $1::bool THEN o.region ELSE $2 END
         AND r.to_region=CASE WHEN $1::bool THEN $2 ELSE o.region END
+      CROSS JOIN LATERAL dao.disaster_lane(r.from_region,r.to_region,$8) d
       LEFT JOIN dao.route_usage u ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$3
       JOIN dao.inventory_batches b ON b.id=CASE WHEN $1::bool THEN o.batch_id ELSE $4 END
       WHERE o.side=$5 AND o.item_code=$6 AND o.owner_id<>$7 AND o.status='open' AND o.expires_at>$8
         AND (o.region=$2 OR (o.worldwide AND $9::bool))
-        AND COALESCE(u.used,0)<r.daily_capacity AND b.available_at IS NULL
-        AND (b.expires_at IS NULL OR b.expires_at>to_timestamp($8::bigint+r.travel_seconds))
+        AND COALESCE(u.used,0)<d.daily_capacity AND b.available_at IS NULL
+        AND (b.expires_at IS NULL OR b.expires_at>to_timestamp($8::bigint+d.travel_seconds))
         AND CASE WHEN $1::bool THEN o.limit_minor+r.freight_unit_minor <= $10
             ELSE o.limit_minor-r.freight_unit_minor >= $10 END
       ORDER BY CASE WHEN $1::bool THEN o.limit_minor+r.freight_unit_minor
@@ -146,11 +147,11 @@ struct Lane {freight_unit_minor:i64,travel_seconds:i64,available:i32}
 
 async fn lane(tx:&mut Tx<'_>,from:&str,to:&str,at:i64)->Result<Lane,StorageError>{
     Ok(sqlx::query_as::<_,Lane>(
-      "SELECT r.freight_unit_minor,r.travel_seconds,r.daily_capacity-COALESCE(u.used,0) AS available
-       FROM dao.market_routes r LEFT JOIN dao.route_usage u
+      "SELECT d.freight_unit_minor,d.travel_seconds,d.daily_capacity-COALESCE(u.used,0) AS available
+       FROM dao.market_routes r CROSS JOIN LATERAL dao.disaster_lane(r.from_region,r.to_region,$4) d LEFT JOIN dao.route_usage u
          ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$3
        WHERE r.from_region=$1 AND r.to_region=$2"
-    ).bind(from).bind(to).bind(day_number(at)).fetch_one(&mut **tx).await?)
+    ).bind(from).bind(to).bind(day_number(at)).bind(at).fetch_one(&mut **tx).await?)
 }
 
 async fn fill(tx:&mut Tx<'_>,buy:&Order,sell:&Order,at:i64)->Result<i32,StorageError>{
@@ -266,6 +267,16 @@ impl Storage {
         ).bind(me).fetch_one(&mut *tx).await?;
         let reserved_minor:i64=sqlx::query_scalar("SELECT COALESCE(sum(reserved_minor),0)::bigint FROM dao.market_orders WHERE owner_id=$1")
             .bind(me).fetch_one(&mut *tx).await?;
+        // Seven lanes in either direction; a fixed-size snapshot per view.
+        let quotes=sqlx::query_as::<_,(String,String,i64)>(
+            "SELECT r.from_region,r.to_region,d.travel_seconds FROM dao.market_routes r
+             CROSS JOIN LATERAL dao.disaster_lane(r.from_region,r.to_region,$2) d
+             WHERE r.from_region=$1 OR r.to_region=$1"
+        ).bind(&region).bind(at).fetch_all(&mut *tx).await?;
+        let travel=|o:&Order|{
+            let (src,dst)=if o.side=="buy"{(&region,&o.region)}else{(&o.region,&region)};
+            quotes.iter().find(|(a,b,_)|a==src&&b==dst).map(|(_,_,t)|*t).unwrap_or(0)
+        };
         let mut sides=Vec::new();
         for side in ["buy","sell"]{
             // The displayed world book shows indicative delivery-adjusted
@@ -278,14 +289,14 @@ impl Storage {
               ORDER BY CASE WHEN o.side='buy' THEN -(o.limit_minor-r.freight_unit_minor)
                             ELSE o.limit_minor+r.freight_unit_minor END,o.id LIMIT 100")
                 .bind(&region).bind(item).bind(side).bind(at).fetch_all(&mut *tx).await?;
-            sides.push(rows.into_iter().map(|o|o.view(me,&region)).collect::<Vec<_>>());
+            sides.push(rows.into_iter().map(|o|{let t=travel(&o);o.view(me,&region,t)}).collect::<Vec<_>>());
         }
         let own=sqlx::query_as::<_,Order>(&format!("SELECT {COLS} FROM dao.market_orders WHERE owner_id=$1 AND status='open' ORDER BY id LIMIT 32"))
             .bind(me).fetch_all(&mut *tx).await?;
         tx.commit().await?;
         let asks=sides.pop().unwrap_or_default();
         let bids=sides.pop().unwrap_or_default();
-        let own_open=own.into_iter().map(|o|o.view(me,&region)).collect();
+        let own_open=own.into_iter().map(|o|{let t=travel(&o);o.view(me,&region,t)}).collect();
         Ok(MarketView{server_unix_seconds:at,region,available_minor,reserved_minor,bids,asks,own_open})
     }
 

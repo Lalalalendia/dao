@@ -203,11 +203,12 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
                 let expires_at = p.mature_at.checked_add(p.shelf_seconds).ok_or(StorageError::InvalidCommand)?;
                 // Age begins at maturity, not at the delayed harvest.
                 let origin = format!("harvest:{}", p.id);
-                let batch = inventory::create_batch(tx, id, &p.crop, p.yield_units,
+                let actual=super::disaster::harvest(tx,id,p.id,p.yield_units,p.planted_at,p.mature_at,now).await?;
+                let batch = inventory::create_batch(tx, id, &p.crop, actual,
                     p.mature_at, Some(expires_at), &origin,
                     Journal { kind: "harvest", reference: &cmd.request_id, at: now }).await?;
                 close(tx,p.id,"harvested",now).await?;
-                (p.id,"harvest",p.crop.clone(),p.crop,p.yield_units,Some(batch))
+                (p.id,"harvest",p.crop.clone(),p.crop,actual,Some(batch))
             }
             FarmAction::Clear { planting_id } => {
                 let p = matching(active, *planting_id)?;

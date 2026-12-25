@@ -17,6 +17,7 @@ mod inventory;
 mod market;
 mod npc;
 mod cultivation;
+mod disaster;
 
 #[derive(Clone)]
 struct AppState {
@@ -47,6 +48,7 @@ async fn main() {
         .parse()
         .expect("invalid DAO_PORT");
     let store = Storage::connect(&url).await.expect("database unavailable or migration failed");
+    let disaster_enabled=std::env::var("DAO_DISASTER_ENABLED").as_deref()==Ok("1");
     let npc_enabled=std::env::var("DAO_NPC_ENABLED").as_deref()==Ok("1");
     if npc_enabled {
         store.bootstrap_npcs().await.expect("NPC bootstrap failed");
@@ -57,6 +59,9 @@ async fn main() {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            if disaster_enabled && worker.disaster_schedule().await.is_err(){
+                eprintln!("DAO disaster scheduling failed");
+            }
             if worker.market_maintenance().await.is_err(){
                 eprintln!("DAO market maintenance failed");
             }
@@ -79,6 +84,9 @@ async fn main() {
         .route("/market", get(market::page))
         .route("/npc", get(npc::page))
         .route("/cultivation", get(cultivation::page))
+        .route("/disasters", get(disaster::page))
+        .route("/api/v1/disasters", get(disaster::weather))
+        .route("/api/v1/ward", get(disaster::ward).post(disaster::install))
         .route("/api/v1/cultivation", get(cultivation::view))
         .route("/api/v1/cultivation/command", axum::routing::post(cultivation::command))
         .route("/api/v1/npcs", get(npc::list))
@@ -150,6 +158,8 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CultivationLimit => (StatusCode::CONFLICT, "daily training limit reached").into_response(),
         StorageError::BreakthroughRequired => (StatusCode::CONFLICT, "breakthrough required or maximum stage").into_response(),
         StorageError::BreakthroughNotReady => (StatusCode::CONFLICT, "breakthrough not available").into_response(),
+        StorageError::WardActive => (StatusCode::CONFLICT, "ward already active").into_response(),
+        StorageError::ExtractionBlocked => (StatusCode::CONFLICT, "extraction suspended by disaster").into_response(),
         StorageError::DepositExhausted => (StatusCode::CONFLICT, "regional deposit exhausted").into_response(),
         StorageError::LaborExhausted => (StatusCode::CONFLICT, "daily labor exhausted").into_response(),
         StorageError::InsufficientStock => (StatusCode::CONFLICT, "insufficient fresh stock").into_response(),

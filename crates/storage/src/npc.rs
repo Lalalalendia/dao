@@ -112,6 +112,11 @@ async fn eat(tx:&mut Tx<'_>,t:&mut Turn)->Result<bool,StorageError>{
 }
 async fn profession(tx:&mut Tx<'_>,t:&mut Turn,p:Profile,deposit:&mut i32)->Result<i32,StorageError>{
     let Some(r)=npc::recipe(p.role)else{return Ok(0);};
+    if r.extraction{
+        let blocked:bool=sqlx::query_scalar("SELECT dao.disaster_extraction_blocked($1,$2)")
+            .bind(p.region).bind(t.at).fetch_one(&mut **tx).await?;
+        if blocked{return Ok(0);}
+    }
     let stock=stocks(tx,t.id,t.at,false).await?;
     let pipeline=stocks(tx,t.id,t.at,true).await?;
     let goal=npc::target(p,r.output)+demand(tx,t,r.output).await?.clamp(0,4);

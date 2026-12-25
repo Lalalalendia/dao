@@ -115,6 +115,9 @@ impl Storage{
             CultAction::Produce{profession:p,runs}=>{
                 let (r,labor)=rules::production(profession.as_deref(),stage,p,*runs).ok_or(StorageError::ProfessionLocked)?;
                 if r.extraction{
+                    let blocked:bool=sqlx::query_scalar("SELECT dao.disaster_extraction_blocked($1,$2)")
+                        .bind(&region).bind(at).fetch_one(&mut *tx).await?;
+                    if blocked{return Err(StorageError::ExtractionBlocked);}
                     let n=sqlx::query("UPDATE dao.profession_deposits SET remaining=remaining-$3
                        WHERE region=$1 AND item_code=$2 AND remaining >= $3")
                         .bind(&region).bind(r.output).bind(r.units*runs).execute(&mut *tx).await?.rows_affected();
