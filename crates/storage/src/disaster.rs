@@ -11,9 +11,7 @@ pub(super) async fn harvest(tx:&mut Tx<'_>,id:i64,planting:i64,base:i32,planted:
     // because installation is serialized on the actor row.
     let exposures=sqlx::query_as::<_,(i32,i64,i64)>(
         "SELECT d.crop_bps,LEAST(d.ends_at,$3)-GREATEST(d.starts_at,$2),
-           COALESCE((SELECT sum(GREATEST(0,LEAST(w.ends_at,d.ends_at,$3)-GREATEST(w.starts_at,d.starts_at,$2))*w.mitigation_bps)::bigint
-             FROM dao.estate_wards w WHERE w.character_id=$1 AND w.region=c.region
-               AND w.starts_at<LEAST(d.ends_at,$3) AND w.ends_at>GREATEST(d.starts_at,$2)),0)
+           dao.ward_coverage($1,c.region,GREATEST(d.starts_at,$2),LEAST(d.ends_at,$3))
          FROM dao.disaster_events d JOIN dao.characters c ON c.id=$1
          WHERE (d.region IS NULL OR d.region=c.region) AND d.starts_at<$3 AND d.ends_at>$2"
     ).bind(id).bind(planted).bind(at).fetch_all(&mut **tx).await?;

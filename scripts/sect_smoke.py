@@ -46,6 +46,17 @@ assert call("/api/v1/sect")["donation_remaining_minor"] == 0
 call("/api/v1/sect", {"request_id": "http-sect-money-00002", "action": {"kind": "donate_money", "amount_minor": 1}}, expected=409)
 call("/api/v1/sect", {"request_id": "http-sect-withdraw-01", "action": {"kind": "withdraw_money", "amount_minor": 100}}, expected=422)
 assert call("/api/v1/sect")["home"]["treasury_minor"] == 1500
+p = call("/api/v1/sect")["home"]["projects"]
+assert p == {"ward_until":None,"ward_possible":False,"repairable":[],"completed":0,"score":0}
+work = {"request_id":"http-sect-ward-000001","action":{"kind":"build_ward"}}
+call("/api/v1/sect", work, token=None, expected=401)
+call("/api/v1/sect", work, expected=409)
+call("/api/v1/sect", {"request_id":"http-sect-repair-0001","action":{"kind":"repair_route","event_id":1}}, expected=409)
+call("/api/v1/sect", {"request_id":"http-sect-fake-pay-01","action":{"kind":"build_ward","wage_minor":1000}}, expected=422)
+for kind in ("leave", "discard_expired"):
+    call("/api/v1/sect", {"request_id":"http-sect-extra-"+kind,"action":{"kind":kind,"extra":1}}, expected=422)
+assert call("/api/v1/sect")["home"]["treasury_minor"] == 1500
+assert call("/api/v1/sect-rank", token=None) == []
 call("/api/v1/sect", {"request_id": "http-sect-leave-00001", "action": {"kind": "leave"}})
 assert call("/api/v1/sect")["home"] is None
 assert call("/api/v1/sects", token=None)[0]["dormant"]

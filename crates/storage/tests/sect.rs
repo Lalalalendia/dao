@@ -8,7 +8,7 @@ fn join(key:&str,id:i64)->SectCommand{cmd(key,SectAction::Join{sect_id:id})}
 fn cash(key:&str,n:i64)->SectCommand{cmd(key,SectAction::DonateMoney{amount_minor:n})}
 fn goods(key:&str,id:i64,n:i32)->SectCommand{cmd(key,SectAction::DonateGoods{batch_id:id,quantity:n})}
 fn ration(key:&str,id:i64,n:i32)->SectCommand{cmd(key,SectAction::ClaimRation{batch_id:id,quantity:n})}
-fn leave(key:&str)->SectCommand{cmd(key,SectAction::Leave)}
+fn leave(key:&str)->SectCommand{cmd(key,SectAction::Leave{})}
 async fn issue(s:&Storage,a:&Subject,c:SectCommand)->SectReceipt{s.sect_command(a,&c).await.unwrap()}
 async fn wallet(s:&Storage,a:&Subject)->i64{s.character(a).await.unwrap().unwrap().balance_minor}
 async fn personal(s:&Storage,a:&Subject,item:&str)->i64{
@@ -215,10 +215,10 @@ async fn sect_membership_cash_goods_concurrency_and_restart(){
     sqlx::query("UPDATE dao.sect_batches SET created_at=now()-interval '2 days',expires_at=now()-interval '1 day' WHERE id=$1")
         .bind(expired).execute(&p).await.unwrap();
     assert!(matches!(s.sect_command(&a,&ration("sect-expired-claim-1",expired,1)).await,Err(StorageError::InsufficientStock)));
-    let disposal=cmd("sect-discard-expired1",SectAction::DiscardExpired);
+    let disposal=cmd("sect-discard-expired1",SectAction::DiscardExpired{});
     assert_eq!(issue(&s,&a,disposal.clone()).await.units,2);
     assert_eq!(issue(&s,&a,disposal).await.units,2);
-    assert_eq!(issue(&s,&a,cmd("sect-discard-again-01",SectAction::DiscardExpired)).await.units,0);
+    assert_eq!(issue(&s,&a,cmd("sect-discard-again-01",SectAction::DiscardExpired{})).await.units,0);
     let wood=grant(&p,av.character_id,"wood",199).await;
     let large=issue(&s,&a,goods("sect-fill-warehouse-1",wood,198)).await;
     assert_eq!(s.sect(&b).await.unwrap().home.unwrap().stock_units,200);

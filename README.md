@@ -54,3 +54,6 @@ Open /titles. Real completed actions unlock hidden title lines; up to three acti
 
 ## Sects
 Open /sects. Found or join a local group, make optional non-refundable contributions, and claim limited food rations. Treasury spending and other material use require later collective projects; there is no unrestricted cash/material withdrawal. Leaving has a 24-hour rejoin cooldown.
+
+### Collective work
+The /sects page offers fixed useful projects during eligible disasters: group wards and local route repair. Members spend real labor and donated materials; wages are debited from the group treasury. No mandatory work. Lease/parcel expansion is a separate LAND-01 package.

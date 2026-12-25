@@ -10,12 +10,14 @@ fn key(a:&SectAction)->Result<String,StorageError>{
     Ok(match a{
         SectAction::Create{name} if rules::valid_name(name)=>format!("create:{name}"),
         SectAction::Join{sect_id} if *sect_id>0=>format!("join:{sect_id}"),
-        SectAction::Leave=>"leave".into(),
+        SectAction::Leave{}=>"leave".into(),
         SectAction::TransferLeader{character_id} if *character_id>0=>format!("leader:{character_id}"),
         SectAction::DonateMoney{amount_minor} if (1..=rules::DONATION_DAY_CAP).contains(amount_minor)=>format!("money:{amount_minor}"),
         SectAction::DonateGoods{batch_id,quantity} if *batch_id>0&&(1..=200).contains(quantity)=>format!("goods:{batch_id}:{quantity}"),
         SectAction::ClaimRation{batch_id,quantity} if *batch_id>0&&(1..=rules::RATION_DAY_CAP).contains(quantity)=>format!("ration:{batch_id}:{quantity}"),
-        SectAction::DiscardExpired=>"discard".into(),
+        SectAction::DiscardExpired{}=>"discard".into(),
+        SectAction::BuildWard{}=>"build_ward".into(),
+        SectAction::RepairRoute{event_id} if *event_id>0=>format!("repair_route:{event_id}"),
         _=>return Err(StorageError::InvalidCommand),
     })
 }
@@ -53,7 +55,7 @@ async fn pay(tx:&mut Tx<'_>,id:i64,sect:i64,n:i64,cmd:&str,at:i64)->Result<(),St
       VALUES($1,$2,$3,$4,$5,$6)").bind(id).bind(cmd).bind(sect).bind(-n).bind(n).bind(at).execute(&mut **tx).await?;
     Ok(())
 }
-async fn move_log(tx:&mut Tx<'_>,id:i64,sect:i64,batch:i64,item:&str,n:i32,kind:&str,personal:Option<i64>,cmd:&str,at:i64)
+pub(super) async fn move_log(tx:&mut Tx<'_>,id:i64,sect:i64,batch:i64,item:&str,n:i32,kind:&str,personal:Option<i64>,cmd:&str,at:i64)
     ->Result<(),StorageError>{
     sqlx::query("INSERT INTO dao.sect_movements(character_id,request_id,sect_id,batch_id,item_code,delta,kind,personal_batch_id,occurred_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(cmd).bind(sect).bind(batch).bind(item).bind(n).bind(kind)
@@ -123,6 +125,11 @@ impl Storage{
         if !valid_request_id(&cmd.request_id){return Err(StorageError::InvalidCommand);}
         let action_key=key(&cmd.action)?;
         let mut tx=self.pool.begin().await?;
+        // A project may change route quotes. Always acquire the market
+        // lock before the sect lock, never while holding an actor lock.
+        if matches!(&cmd.action,SectAction::BuildWard{}|SectAction::RepairRoute{..}){
+            sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *tx).await?;
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(3419326)").execute(&mut *tx).await?;
         let id=actor(&mut tx,subject,true).await?;
         let region=human(&mut tx,id).await?;
@@ -162,7 +169,7 @@ impl Storage{
                     .bind(s).fetch_one(&mut *tx).await?;
                 if home!=region{return Err(StorageError::SectPermission);}
                 let kind=match a{
-                    SectAction::Leave=>{
+                    SectAction::Leave{}=>{
                         if leader==Some(id){
                             let count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.sect_members WHERE sect_id=$1")
                                 .bind(s).fetch_one(&mut *tx).await?;
@@ -194,7 +201,16 @@ impl Storage{
                         units=*quantity;shared=Some(*batch_id);
                         personal=Some(ration(&mut tx,id,s,*batch_id,units,k,at).await?);"claim_ration"
                     }
-                    SectAction::DiscardExpired=>{units=discard(&mut tx,id,s,k,at).await?;"discard_expired"}
+                    SectAction::DiscardExpired{}=>{units=discard(&mut tx,id,s,k,at).await?;"discard_expired"}
+                    SectAction::BuildWard{}|SectAction::RepairRoute{..}=>{
+                        let (name,event)=match a{
+                            SectAction::BuildWard{}=>("build_ward",None),
+                            SectAction::RepairRoute{event_id}=>("repair_route",Some(*event_id)),
+                            _=>unreachable!(),
+                        };
+                        let (wage,consumed)=super::sect_projects::complete(&mut tx,id,s,&region,name,event,k,at).await?;
+                        money=wage;units=consumed;name
+                    }
                     _=>return Err(StorageError::InvalidCommand),
                 };
                 (kind,s)
@@ -233,8 +249,9 @@ impl Storage{
                  ORDER BY expires_at NULLS LAST,id").bind(s).bind(at).fetch_all(&mut *tx).await?.into_iter()
                 .map(|(batch_id,item_code,quantity,created_at,expires_at,expired)|SectBatch{batch_id,item_code,quantity,created_at,expires_at,expired}).collect::<Vec<_>>();
             let stock_units=batches.iter().map(|b|i64::from(b.quantity)).sum();
+            let projects=super::sect_projects::view(&mut tx,s,&home_region,at).await?;
             Some(SectHome{summary:SectSummary{sect_id:s,name,region:home_region,members:members.len() as i64,dormant:leader.is_none()},
-                treasury_minor,leader:leader==Some(id),members,batches,stock_units})
+                treasury_minor,leader:leader==Some(id),members,batches,stock_units,projects})
         }else{None};
         tx.commit().await?;
         Ok(SectView{server_unix_seconds:at,region,rejoin_at,donation_remaining_minor:rules::DONATION_DAY_CAP-cash,
