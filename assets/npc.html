@@ -1,0 +1,18 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DAO — Хозяйства мира</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}article{border:1px solid #495a4d;background:#23352b;padding:15px;border-radius:10px}article p{margin:4px 0}.muted{color:#b6c3b4;font-size:13px}button{background:#d4dfab;color:#1b2a1e;border:0;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}</style></head>
+<body><main><nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a> · <a href="/market">Биржа</a></nav><h1>Хозяйства мира</h1>
+<p>NPC имеют собственные запасы, землю и ограниченные деньги. Они выращивают растения, производят товары, потребляют ресурсы и торгуют на общей бирже.</p><button id="refresh">Обновить</button><p id="status" role="status" aria-live="polite"></p><div id="grid" class="grid"></div></main><script>
+"use strict";
+const regions={plains:"Равнины",spirit_forest:"Леса",mountains:"Горы",marsh:"Болота",wastes:"Пустоши",north:"Север",spirit_valleys:"Долины"};
+const roles={farmer:"Земледелец",miner:"Рудокоп",woodcutter:"Лесоруб",alchemist:"Алхимик",artificer:"Мастер инструментов"};
+const crops={rice:"Духовный рис",wheat:"Пшеница",herb:"Целебная трава",bamboo:"Бамбук"};
+const el=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;};
+const date=n=>new Date(n*1000).toLocaleString("ru-RU");
+async function load(){const b=document.getElementById("refresh"),s=document.getElementById("status"),g=document.getElementById("grid");b.disabled=true;try{
+ const r=await fetch("/api/v1/npcs",{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const rows=await r.json();
+ s.textContent=rows.length?rows.length+" хозяйств · состояние на момент запроса":"Хозяйства ещё не инициализированы. В локальной среде нужен DAO_NPC_ENABLED=1.";
+ g.replaceChildren(...rows.map(n=>{const a=el("article","");a.append(el("strong",(roles[n.role]||n.role)+" №"+(n.slot+1)),el("p",regions[n.region]||n.region),el("p","Культура: "+(crops[n.primary_crop]||n.primary_crop)),el("p","Циклов: "+n.turns+" · пропущено пайков: "+n.missed_rations),el("p","Следующий цикл: "+date(n.next_due),"muted"));
+ if(n.role==="miner"||n.role==="woodcutter")a.append(el("p","Остаток месторождения: "+n.resource_remaining,"muted"));return a;}));
+ }catch(e){s.textContent="Не удалось обновить: "+e.message;}finally{b.disabled=false;}}
+ document.getElementById("refresh").onclick=load;load();
+</script></body></html>

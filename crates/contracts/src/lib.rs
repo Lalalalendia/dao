@@ -3,6 +3,7 @@ use serde::Serialize;
 pub mod farm;
 pub mod inventory;
 pub mod market;
+pub mod npc;
 
 /// Authentication adapter creates this value after verifying an identity.
 /// No HTTP request may deserialize or choose its own subject.
@@ -21,7 +22,7 @@ impl Subject {
     /// Test/host adapter seam; the caller must authenticate the issuer first.
     /// TOR itself is not connected in this release.
     pub fn verified_external(issuer: &str, id: &str) -> Option<Self> {
-        if issuer == "local"
+        if issuer.eq_ignore_ascii_case("local") || issuer.eq_ignore_ascii_case("npc")
             || issuer.is_empty()
             || issuer.len() > 32
             || id.is_empty()
@@ -73,6 +74,8 @@ mod tests {
             Subject::verified_external("tor", "demo").unwrap()
         );
         assert!(Subject::verified_external("local", "demo").is_none());
+        assert!(Subject::verified_external("npc", "0").is_none());
+        assert!(Subject::verified_external("NPC", "0").is_none());
         assert!(Subject::verified_external("tor:other", "demo").is_none());
         assert!(Subject::verified_external("tor", "").is_none());
     }

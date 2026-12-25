@@ -109,50 +109,12 @@ async fn prior(tx:&mut Tx<'_>,id:i64,key:&str)->Result<Option<InventoryReceipt>,
 }
 
 impl Storage {
-    pub async fn inventory_command(&self,subject:&Subject,cmd:&InventoryCommand)->Result<InventoryReceipt,StorageError> {
-        if !valid_request_id(&cmd.request_id) {return Err(StorageError::InvalidCommand);}
-        let (kind,code,runs,recipe)=match &cmd.action {
-            InventoryAction::MakeSeeds{crop,runs}=>{
-                let recipe=seed_recipe(crop,*runs).ok_or(StorageError::InvalidCommand)?;
-                ("make_seeds",Some(crop.clone()),*runs,Some(recipe))
-            }
-            InventoryAction::DiscardExpired=>("discard_expired",None,0,None),
-        };
+    pub async fn inventory_command(&self, subject:&Subject, cmd:&InventoryCommand)->Result<InventoryReceipt,StorageError> {
         let mut tx=self.pool.begin().await?;
+
         let id=actor(&mut tx,subject,true).await?;
-        if let Some(old)=prior(&mut tx,id,&cmd.request_id).await? {
-            if old.kind!=kind || old.crop!=code || old.runs!=runs {
-                return Err(StorageError::RequestConflict);
-            }
-            tx.commit().await?;
-            return Ok(old);
-        }
         let at=now(&mut tx).await?;
-        let mut receipt=InventoryReceipt {request_id:cmd.request_id.clone(),kind:kind.into(),crop:code,runs,
-            input_units:0,output_units:0,discarded_batches:0,discarded_units:0,output_batch_id:None,occurred_at:at};
-        if let Some(recipe)=recipe {
-            spend_labor(&mut tx,id,at,recipe.labor).await?;
-            consume(&mut tx,id,recipe.input,recipe.input_units,
-                Journal{kind:"seed_input",reference:&cmd.request_id,at}).await?;
-            let expiry=at.checked_add(SEED_SHELF_SECONDS).ok_or(StorageError::InventoryInvariant)?;
-            let origin=format!("seed:{id}:{}",cmd.request_id);
-            let batch=create_batch(&mut tx,id,recipe.output,recipe.output_units,at,Some(expiry),&origin,
-                Journal{kind:"seed_output",reference:&cmd.request_id,at}).await?;
-            receipt.input_units=recipe.input_units;
-            receipt.output_units=recipe.output_units;
-            receipt.output_batch_id=Some(batch);
-        } else {
-            let (count,units)=discard(&mut tx,id,Journal{kind:"spoilage",reference:&cmd.request_id,at}).await?;
-            receipt.discarded_batches=count;
-            receipt.discarded_units=units;
-        }
-        sqlx::query("INSERT INTO dao.inventory_commands(character_id,request_id,kind,crop_code,runs,input_units,
-                     output_units,discarded_batches,discarded_units,output_batch_id,occurred_at)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
-            .bind(id).bind(&receipt.request_id).bind(kind).bind(&receipt.crop).bind(runs)
-            .bind(receipt.input_units).bind(receipt.output_units).bind(receipt.discarded_batches)
-            .bind(receipt.discarded_units).bind(receipt.output_batch_id).bind(at)
-            .execute(&mut *tx).await?;
+        let receipt=inventory_command_locked(&mut tx,id,cmd,at).await?;
         tx.commit().await?;
         Ok(receipt)
     }
@@ -206,4 +168,48 @@ impl Storage {
         tx.commit().await?;
         Ok(MovementPage{movements,next_after_id})
     }
+}
+
+/// Caller owns the character lock; market calls also own the market advisory lock.
+pub(super) async fn inventory_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&InventoryCommand,at:i64)->Result<InventoryReceipt,StorageError>{
+        if !valid_request_id(&cmd.request_id) {return Err(StorageError::InvalidCommand);}
+        let (kind,code,runs,recipe)=match &cmd.action {
+            InventoryAction::MakeSeeds{crop,runs}=>{
+                let recipe=seed_recipe(crop,*runs).ok_or(StorageError::InvalidCommand)?;
+                ("make_seeds",Some(crop.clone()),*runs,Some(recipe))
+            }
+            InventoryAction::DiscardExpired=>("discard_expired",None,0,None),
+        };
+        if let Some(old)=prior(tx,id,&cmd.request_id).await? {
+            if old.kind!=kind || old.crop!=code || old.runs!=runs {
+                return Err(StorageError::RequestConflict);
+            }
+            return Ok(old);
+        }
+        let mut receipt=InventoryReceipt {request_id:cmd.request_id.clone(),kind:kind.into(),crop:code,runs,
+            input_units:0,output_units:0,discarded_batches:0,discarded_units:0,output_batch_id:None,occurred_at:at};
+        if let Some(recipe)=recipe {
+            spend_labor(tx,id,at,recipe.labor).await?;
+            consume(tx,id,recipe.input,recipe.input_units,
+                Journal{kind:"seed_input",reference:&cmd.request_id,at}).await?;
+            let expiry=at.checked_add(SEED_SHELF_SECONDS).ok_or(StorageError::InventoryInvariant)?;
+            let origin=format!("seed:{id}:{}",cmd.request_id);
+            let batch=create_batch(tx,id,recipe.output,recipe.output_units,at,Some(expiry),&origin,
+                Journal{kind:"seed_output",reference:&cmd.request_id,at}).await?;
+            receipt.input_units=recipe.input_units;
+            receipt.output_units=recipe.output_units;
+            receipt.output_batch_id=Some(batch);
+        } else {
+            let (count,units)=discard(tx,id,Journal{kind:"spoilage",reference:&cmd.request_id,at}).await?;
+            receipt.discarded_batches=count;
+            receipt.discarded_units=units;
+        }
+        sqlx::query("INSERT INTO dao.inventory_commands(character_id,request_id,kind,crop_code,runs,input_units,
+                     output_units,discarded_batches,discarded_units,output_batch_id,occurred_at)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+            .bind(id).bind(&receipt.request_id).bind(kind).bind(&receipt.crop).bind(runs)
+            .bind(receipt.input_units).bind(receipt.output_units).bind(receipt.discarded_batches)
+            .bind(receipt.discarded_units).bind(receipt.output_batch_id).bind(at)
+            .execute(&mut **tx).await?;
+        Ok(receipt)
 }

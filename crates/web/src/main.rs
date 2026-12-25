@@ -15,6 +15,7 @@ mod world;
 mod farm;
 mod inventory;
 mod market;
+mod npc;
 
 #[derive(Clone)]
 struct AppState {
@@ -45,6 +46,10 @@ async fn main() {
         .parse()
         .expect("invalid DAO_PORT");
     let store = Storage::connect(&url).await.expect("database unavailable or migration failed");
+    let npc_enabled=std::env::var("DAO_NPC_ENABLED").as_deref()==Ok("1");
+    if npc_enabled {
+        store.bootstrap_npcs().await.expect("NPC bootstrap failed");
+    }
     let worker=store.clone();
     tokio::spawn(async move {
         let mut interval=tokio::time::interval(std::time::Duration::from_secs(30));
@@ -54,6 +59,15 @@ async fn main() {
             if worker.market_maintenance().await.is_err(){
                 eprintln!("DAO market maintenance failed");
             }
+            if npc_enabled {
+                for _ in 0..2 {
+                    match worker.npc_step().await {
+                        Ok(true)=>(),
+                        Ok(false)=>break,
+                        Err(e)=>{eprintln!("DAO NPC turn failed: {e:?}");break;}
+                    }
+                }
+            }
         }
     });
     let app = Router::new()
@@ -62,6 +76,8 @@ async fn main() {
         .route("/farm", get(farm::page))
         .route("/storage", get(inventory::page))
         .route("/market", get(market::page))
+        .route("/npc", get(npc::page))
+        .route("/api/v1/npcs", get(npc::list))
         .route("/api/v1/market", get(market::view))
         .route("/api/v1/market/trades", get(market::trades))
         .route("/api/v1/market/shipments", get(market::shipments))

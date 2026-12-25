@@ -88,84 +88,16 @@ impl Storage {
 
     /// All mutations for a character serialize on the same actor row. Replays
     /// return the original receipt even after the crop is harvested/replanted.
-    pub async fn farm_command(&self, subject: &Subject, cmd: &FarmCommand) -> Result<FarmReceipt, StorageError> {
-        let key = action_key(cmd)?;
-        let mut tx = self.pool.begin().await?;
-        let id = actor(&mut tx, subject, true).await?;
-        if let Some((old_key, receipt)) = previous(&mut tx, id, &cmd.request_id).await? {
-            if old_key != key || receipt.plot_id != cmd.plot_id {
-                return Err(StorageError::RequestConflict);
-            }
-            tx.commit().await?;
-            return Ok(receipt);
-        }
-        let owns: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM dao.plots WHERE id=$1 AND character_id=$2)"
-        ).bind(cmd.plot_id).bind(id).fetch_one(&mut *tx).await?;
-        if !owns { return Err(StorageError::PlotMissing); }
+    pub async fn farm_command(&self, subject:&Subject, cmd:&FarmCommand)->Result<FarmReceipt,StorageError> {
+        let mut tx=self.pool.begin().await?;
 
-        // Database clock sampled only after acquiring the character lock.
-        let now = now(&mut tx).await?;
-        let active = active_planting(&mut tx, cmd.plot_id).await?;
-        let (planting_id, kind, crop_code, item_code, delta, batch) = match &cmd.action {
-            FarmAction::Plant { crop: code } => {
-                if active.is_some() { return Err(StorageError::PlotOccupied); }
-                let spec = crop(code).ok_or(StorageError::InvalidCommand)?;
-                let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
-                spend_labor(&mut tx, id, now, ACTION_LABOR).await?;
-                let used = inventory::consume(&mut tx, id, spec.seed_code, 1,
-                    Journal { kind: "plant_seed", reference: &cmd.request_id, at: now })
-                    .await.map_err(|e| match e {
-                        StorageError::InsufficientStock => StorageError::NoSeed,
-                        other => other,
-                    })?;
-                let batch = used.first().ok_or(StorageError::InventoryInvariant)?.0;
-                let planting_id: i64 = sqlx::query_scalar(
-                    "INSERT INTO dao.plantings(plot_id,crop_code,planted_at,mature_at,expires_at,yield_units,shelf_seconds)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id"
-                ).bind(cmd.plot_id).bind(spec.code).bind(now)
-                    .bind(schedule.mature_at()).bind(schedule.expires_at())
-                    .bind(spec.base_yield).bind(spec.shelf_seconds).fetch_one(&mut *tx).await?;
-                (planting_id,"plant",spec.code.to_owned(),spec.seed_code.to_owned(),-1,Some(batch))
-            }
-            FarmAction::Harvest { planting_id } => {
-                let p = matching(active, *planting_id)?;
-                match p.state(now) {
-                    CropState::Ready => (),
-                    CropState::Spoiled => return Err(StorageError::CropSpoiled),
-                    _ => return Err(StorageError::CropNotReady),
-                }
-                spend_labor(&mut tx,id,now,ACTION_LABOR).await?;
-                let expires_at = p.mature_at.checked_add(p.shelf_seconds).ok_or(StorageError::InvalidCommand)?;
-                // Age begins at maturity, not at the delayed harvest.
-                let origin = format!("harvest:{}", p.id);
-                let batch = inventory::create_batch(&mut tx, id, &p.crop, p.yield_units,
-                    p.mature_at, Some(expires_at), &origin,
-                    Journal { kind: "harvest", reference: &cmd.request_id, at: now }).await?;
-                close(&mut tx,p.id,"harvested",now).await?;
-                (p.id,"harvest",p.crop.clone(),p.crop,p.yield_units,Some(batch))
-            }
-            FarmAction::Clear { planting_id } => {
-                let p = matching(active, *planting_id)?;
-                if p.state(now) != CropState::Spoiled { return Err(StorageError::CropNotSpoiled); }
-                close(&mut tx,p.id,"spoiled",now).await?;
-                (p.id,"clear",p.crop.clone(),p.crop,0,None)
-            }
-        };
-        let receipt = FarmReceipt {
-            request_id:cmd.request_id.clone(), plot_id:cmd.plot_id, planting_id,
-            kind:kind.into(), crop:crop_code, item_code, inventory_delta:delta, occurred_at:now,
-        };
-        sqlx::query(
-            "INSERT INTO dao.farm_commands(character_id,request_id,plot_id,action_key,planting_id,kind,
-             crop_code,item_code,inventory_delta,batch_id,occurred_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
-        ).bind(id).bind(&receipt.request_id).bind(receipt.plot_id).bind(key).bind(planting_id)
-            .bind(kind).bind(&receipt.crop).bind(&receipt.item_code).bind(delta).bind(batch).bind(now)
-            .execute(&mut *tx).await?;
+        let id=actor(&mut tx,subject,true).await?;
+        let at=now(&mut tx).await?;
+        let receipt=farm_command_locked(&mut tx,id,cmd,at).await?;
         tx.commit().await?;
         Ok(receipt)
     }
+
 }
 
 fn action_key(cmd: &FarmCommand) -> Result<String, StorageError> {
@@ -217,4 +149,80 @@ async fn close(tx:&mut Tx<'_>, id:i64, status:&str, now:i64)->Result<(),StorageE
     let n=sqlx::query("UPDATE dao.plantings SET status=$2,closed_at=$3 WHERE id=$1 AND status='active'")
         .bind(id).bind(status).bind(now).execute(&mut **tx).await?.rows_affected();
     if n==1 {Ok(())} else {Err(StorageError::PlantingMismatch)}
+}
+
+/// Caller owns the character lock; market calls also own the market advisory lock.
+pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,at:i64)->Result<FarmReceipt,StorageError>{
+        let key = action_key(cmd)?;
+        if let Some((old_key, receipt)) = previous(tx, id, &cmd.request_id).await? {
+            if old_key != key || receipt.plot_id != cmd.plot_id {
+                return Err(StorageError::RequestConflict);
+            }
+            return Ok(receipt);
+        }
+        let owns: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM dao.plots WHERE id=$1 AND character_id=$2)"
+        ).bind(cmd.plot_id).bind(id).fetch_one(&mut **tx).await?;
+        if !owns { return Err(StorageError::PlotMissing); }
+
+        // Database clock sampled only after acquiring the character lock.
+        let now = at;
+        let active = active_planting(tx, cmd.plot_id).await?;
+        let (planting_id, kind, crop_code, item_code, delta, batch) = match &cmd.action {
+            FarmAction::Plant { crop: code } => {
+                if active.is_some() { return Err(StorageError::PlotOccupied); }
+                let spec = crop(code).ok_or(StorageError::InvalidCommand)?;
+                let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
+                spend_labor(tx, id, now, ACTION_LABOR).await?;
+                let used = inventory::consume(tx, id, spec.seed_code, 1,
+                    Journal { kind: "plant_seed", reference: &cmd.request_id, at: now })
+                    .await.map_err(|e| match e {
+                        StorageError::InsufficientStock => StorageError::NoSeed,
+                        other => other,
+                    })?;
+                let batch = used.first().ok_or(StorageError::InventoryInvariant)?.0;
+                let planting_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO dao.plantings(plot_id,crop_code,planted_at,mature_at,expires_at,yield_units,shelf_seconds)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id"
+                ).bind(cmd.plot_id).bind(spec.code).bind(now)
+                    .bind(schedule.mature_at()).bind(schedule.expires_at())
+                    .bind(spec.base_yield).bind(spec.shelf_seconds).fetch_one(&mut **tx).await?;
+                (planting_id,"plant",spec.code.to_owned(),spec.seed_code.to_owned(),-1,Some(batch))
+            }
+            FarmAction::Harvest { planting_id } => {
+                let p = matching(active, *planting_id)?;
+                match p.state(now) {
+                    CropState::Ready => (),
+                    CropState::Spoiled => return Err(StorageError::CropSpoiled),
+                    _ => return Err(StorageError::CropNotReady),
+                }
+                spend_labor(tx,id,now,ACTION_LABOR).await?;
+                let expires_at = p.mature_at.checked_add(p.shelf_seconds).ok_or(StorageError::InvalidCommand)?;
+                // Age begins at maturity, not at the delayed harvest.
+                let origin = format!("harvest:{}", p.id);
+                let batch = inventory::create_batch(tx, id, &p.crop, p.yield_units,
+                    p.mature_at, Some(expires_at), &origin,
+                    Journal { kind: "harvest", reference: &cmd.request_id, at: now }).await?;
+                close(tx,p.id,"harvested",now).await?;
+                (p.id,"harvest",p.crop.clone(),p.crop,p.yield_units,Some(batch))
+            }
+            FarmAction::Clear { planting_id } => {
+                let p = matching(active, *planting_id)?;
+                if p.state(now) != CropState::Spoiled { return Err(StorageError::CropNotSpoiled); }
+                close(tx,p.id,"spoiled",now).await?;
+                (p.id,"clear",p.crop.clone(),p.crop,0,None)
+            }
+        };
+        let receipt = FarmReceipt {
+            request_id:cmd.request_id.clone(), plot_id:cmd.plot_id, planting_id,
+            kind:kind.into(), crop:crop_code, item_code, inventory_delta:delta, occurred_at:now,
+        };
+        sqlx::query(
+            "INSERT INTO dao.farm_commands(character_id,request_id,plot_id,action_key,planting_id,kind,
+             crop_code,item_code,inventory_delta,batch_id,occurred_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+        ).bind(id).bind(&receipt.request_id).bind(receipt.plot_id).bind(key).bind(planting_id)
+            .bind(kind).bind(&receipt.crop).bind(&receipt.item_code).bind(delta).bind(batch).bind(now)
+            .execute(&mut **tx).await?;
+        Ok(receipt)
 }
