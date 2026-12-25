@@ -88,10 +88,13 @@ impl Storage{
         let at=now(&mut tx).await?;
         let region:String=sqlx::query_scalar("SELECT region FROM dao.characters WHERE id=$1 AND NOT is_npc")
             .bind(id).fetch_optional(&mut *tx).await?.ok_or(StorageError::CharacterMissing)?;
-        let protected_until=sqlx::query_scalar("SELECT max(ends_at) FROM dao.estate_wards WHERE character_id=$1 AND region=$2 AND ends_at>$3")
-            .bind(id).bind(&region).bind(at).fetch_one(&mut *tx).await?;
+        let current=sqlx::query_as::<_,(i64,i32)>("SELECT ends_at,mitigation_bps FROM dao.estate_wards WHERE character_id=$1 AND region=$2 AND ends_at>$3 ORDER BY ends_at DESC LIMIT 1")
+            .bind(id).bind(&region).bind(at).fetch_optional(&mut *tx).await?;
+        let tier=super::titles::active_tier(&mut tx,id,"survivor").await?;
+        let next_mitigation_bps=dao_engine::titles::ward_strength(tier);
         tx.commit().await?;
-        Ok(WardView{region,server_unix_seconds:at,protected_until})
+        Ok(WardView{region,server_unix_seconds:at,protected_until:current.map(|x|x.0),
+          current_mitigation_bps:current.map(|x|x.1),next_mitigation_bps})
     }
     pub async fn install_ward(&self,subject:&Subject,cmd:&WardCommand)->Result<WardReceipt,StorageError>{
         if !valid_request_id(&cmd.request_id){return Err(StorageError::InvalidCommand);}

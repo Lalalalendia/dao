@@ -87,7 +87,7 @@ WITH metrics AS (
       WHERE kind='harvest' GROUP BY character_id
     UNION ALL SELECT character_id,'seedkeeper',sum(runs)::bigint FROM dao.inventory_commands
       WHERE kind='make_seeds' GROUP BY character_id
-    UNION ALL SELECT character_id,'artisan',count(*)::bigint FROM dao.cultivation_commands
+    UNION ALL SELECT character_id,'artisan',sum(CASE WHEN output_item IN ('ore','wood') THEN output_units/2 ELSE output_units END)::bigint FROM dao.cultivation_commands
       WHERE kind='produce' GROUP BY character_id
     UNION ALL SELECT character_id,'survivor',count(*)::bigint FROM dao.disaster_harvests
       WHERE exposure_bps<0 AND actual_yield<base_yield GROUP BY character_id
@@ -130,7 +130,7 @@ FOR EACH ROW EXECUTE FUNCTION dao.title_inventory_receipt();
 CREATE FUNCTION dao.title_cult_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.kind='produce' THEN
-   PERFORM dao.advance_title(NEW.character_id,'artisan',1,NEW.occurred_at);
+   PERFORM dao.advance_title(NEW.character_id,'artisan',CASE WHEN NEW.output_item IN ('ore','wood') THEN NEW.output_units/2 ELSE NEW.output_units END,NEW.occurred_at);
  ELSIF NEW.kind='breakthrough' THEN
    PERFORM dao.advance_title(NEW.character_id,'cultivator',1,NEW.occurred_at);
  END IF;

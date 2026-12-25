@@ -80,3 +80,5 @@ GET /disasters, GET /api/v1/disasters (public: published warnings, active events
 
 ## TITLE-01
 GET /titles and authenticated GET /api/v1/titles show only earned titles, current tier/bonus, next threshold for discovered titles, hidden count and three slots. POST /api/v1/titles accepts {"request_id":"title-slot-00000001","slot":1,"code":"farmer"} or code:null to clear. Only earned titles, no duplicates, six-hour cooldown per changed slot, successful replay returns original receipt. No progress, actor, tier or clock fields. GET /api/v1/leaderboard (optional ?profession=farmer) returns up to 100 scored human characters, deterministic ties by score/stage/character ID. Public entries contain numeric game character ID, not external identity, email, wallet or subject.
+
+Cultivation view includes artisan_tier/cultivator_tier for exact active-bonus previews. Ward view exposes current_mitigation_bps (null without ward) and next_mitigation_bps; equipping a title does not alter an existing ward.

@@ -66,7 +66,22 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
          VALUES($1,'upgrade-old-plant-0001',$2,'plant:rice',$3,'plant','rice','rice_seed',-1,$4,$5)"
     ).bind(id).bind(plot).bind(planting).bind(seed_id).bind(now).execute(&pool).await.unwrap();
 
-    // Real new storage migrator must apply 0004 through 0009, preserving old rows.
+    // Historical harvest receipts from ten previous days. Their produce
+    // has already been consumed; the opening stock above is authoritative.
+    // These are pre-title database fixtures, not a public grant API.
+    for n in 1..=10_i64{
+        let at=(now/86400-n)*86400+3600;
+        let old:i64=sqlx::query_scalar(
+          "INSERT INTO dao.plantings(plot_id,crop_code,planted_at,mature_at,expires_at,yield_units,shelf_seconds,status,closed_at)
+           VALUES($1,'rice',$2-1800,$2,$2+86400,10,1209600,'harvested',$2) RETURNING id"
+        ).bind(plot).bind(at).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO dao.farm_commands(character_id,request_id,plot_id,action_key,planting_id,kind,crop_code,item_code,
+           inventory_delta,batch_id,occurred_at) VALUES($1,$2,$3,$4,$5,'harvest','rice','rice',10,$6,$7)")
+           .bind(id).bind(format!("historical-harvest-{n:04}")).bind(plot).bind(format!("harvest:{old}"))
+           .bind(old).bind(1_000_000+n).bind(at).execute(&pool).await.unwrap();
+    }
+
+    // Real new storage migrator must apply 0004 through 0010, preserving old rows.
     let store=Storage::connect(&url).await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let who=Subject::verified_external("upgrade","player").unwrap();
@@ -90,7 +105,12 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     assert_eq!(before.stock.iter().find(|s|s.item_code=="herb").unwrap().expired_units,3);
     let old_count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.farm_commands WHERE character_id=$1")
         .bind(id).fetch_one(&pool).await.unwrap();
-    assert_eq!(old_count,1);
+    assert_eq!(old_count,11);
+    let titles=store.titles(&who).await.unwrap();
+    assert_eq!((titles.hidden_count,titles.score),(4,20));
+    assert_eq!(titles.earned.len(),1);
+    assert_eq!((titles.earned[0].code.as_str(),titles.earned[0].tier,titles.earned[0].progress),("farmer",1,10));
+    assert!(titles.slots.iter().all(|s|s.code.is_none()));
     assert_eq!(store.provision(&who).await.unwrap().balance_minor,10_000);
     assert_eq!(store.estate(&who).await.unwrap().unwrap().plots,4);
     let reserve:i64=sqlx::query_scalar("SELECT starter_reserve_minor FROM dao.world WHERE id=1")
@@ -101,6 +121,10 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
         action:InventoryAction::MakeSeeds{crop:"rice".into(),runs:1}};
     assert_eq!(store.inventory_command(&who,&cmd).await.unwrap().output_units,4);
     let restarted=Storage::connect(&url).await.unwrap();
+    let titles=restarted.titles(&who).await.unwrap();
+    assert_eq!(titles.earned.len(),1);
+    assert_eq!(titles.earned[0].progress,10);
+    assert_eq!(titles.score,21);
     let final_view=restarted.inventory(&who,0).await.unwrap();
     assert_eq!(final_view.stock.iter().find(|s|s.item_code=="rice_seed").unwrap().usable_units,9);
     assert_eq!(final_view.stock.iter().find(|s|s.item_code=="rice").unwrap().usable_units,3);
@@ -108,7 +132,7 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     assert_eq!(history.movements.len(),5);
     let versions:Vec<i64>=sqlx::query_scalar("SELECT version FROM public._sqlx_migrations WHERE success ORDER BY version")
         .fetch_all(&pool).await.unwrap();
-    assert_eq!(versions,vec![1,2,3,4,5,6,7,8,9]);
+    assert_eq!(versions,vec![1,2,3,4,5,6,7,8,9,10]);
     let bad:i64=sqlx::query_scalar(
         "WITH m AS (SELECT batch_id,sum(delta) AS q FROM dao.inventory_movements GROUP BY batch_id)
          SELECT count(*) FROM m FULL JOIN dao.inventory_batches b ON b.id=m.batch_id

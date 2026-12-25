@@ -62,9 +62,11 @@ impl Storage{
             .bind(&region).fetch_one(&mut *tx).await?;
         let wood_remaining=sqlx::query_scalar("SELECT remaining FROM dao.profession_deposits WHERE region=$1 AND item_code='wood'")
             .bind(&region).fetch_one(&mut *tx).await?;
+        let artisan_tier=super::titles::active_tier(&mut tx,id,"artisan").await?;
+        let cultivator_tier=super::titles::active_tier(&mut tx,id,"cultivator").await?;
         tx.commit().await?;
         Ok(CultView{region,profession,stage,xp,next_threshold:rules::next_threshold(stage),training_used,
-            training_limit:rules::DAILY_TRAINING,labor_used,labor_limit:DAILY_LABOR,ore_remaining,wood_remaining})
+            training_limit:rules::DAILY_TRAINING,labor_used,labor_limit:DAILY_LABOR,ore_remaining,wood_remaining,artisan_tier,cultivator_tier})
     }
 
     pub async fn cultivation_command(&self,subject:&Subject,cmd:&CultCommand)->Result<CultReceipt,StorageError>{

@@ -21,4 +21,5 @@ pub struct CultView{
     pub region:String,pub profession:Option<String>,pub stage:i32,pub xp:i32,
     pub next_threshold:Option<i32>,pub training_used:i32,pub training_limit:i32,
     pub labor_used:i32,pub labor_limit:i32,pub ore_remaining:i32,pub wood_remaining:i32,
+    pub artisan_tier:i32,pub cultivator_tier:i32,
 }
