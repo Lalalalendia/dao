@@ -16,6 +16,7 @@ mod farm;
 mod inventory;
 mod market;
 mod npc;
+mod cultivation;
 
 #[derive(Clone)]
 struct AppState {
@@ -77,6 +78,9 @@ async fn main() {
         .route("/storage", get(inventory::page))
         .route("/market", get(market::page))
         .route("/npc", get(npc::page))
+        .route("/cultivation", get(cultivation::page))
+        .route("/api/v1/cultivation", get(cultivation::view))
+        .route("/api/v1/cultivation/command", axum::routing::post(cultivation::command))
         .route("/api/v1/npcs", get(npc::list))
         .route("/api/v1/market", get(market::view))
         .route("/api/v1/market/trades", get(market::trades))
@@ -142,6 +146,11 @@ fn storage_error(error: StorageError) -> Response {
         StorageError::CropSpoiled => (StatusCode::CONFLICT, "crop spoiled").into_response(),
         StorageError::CropNotSpoiled => (StatusCode::CONFLICT, "crop not spoiled").into_response(),
         StorageError::NoSeed => (StatusCode::CONFLICT, "no usable seed").into_response(),
+        StorageError::ProfessionLocked => (StatusCode::CONFLICT, "profession locked or secondary skill unavailable").into_response(),
+        StorageError::CultivationLimit => (StatusCode::CONFLICT, "daily training limit reached").into_response(),
+        StorageError::BreakthroughRequired => (StatusCode::CONFLICT, "breakthrough required or maximum stage").into_response(),
+        StorageError::BreakthroughNotReady => (StatusCode::CONFLICT, "breakthrough not available").into_response(),
+        StorageError::DepositExhausted => (StatusCode::CONFLICT, "regional deposit exhausted").into_response(),
         StorageError::LaborExhausted => (StatusCode::CONFLICT, "daily labor exhausted").into_response(),
         StorageError::InsufficientStock => (StatusCode::CONFLICT, "insufficient fresh stock").into_response(),
         StorageError::InsufficientMoney => (StatusCode::CONFLICT, "insufficient available money").into_response(),

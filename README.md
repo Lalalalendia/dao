@@ -42,3 +42,6 @@ Open http://127.0.0.1:8080/storage. Inspect individual batches, create seeds fro
 
 ## Autonomous NPC world (NPC-01 candidate)
 On a disposable local DAO world, set `DAO_NPC_ENABLED=1` before starting dao-web. Bootstrap creates 14 characters once, using 1,400 stones from the existing starter reserve and normal starter inventory grants. Two per region; seven farmers, two miners, one woodcutter, two alchemists, two tool makers. Browse /npc and /market. The worker executes up to two due NPC turns every 30 seconds; each agent is scheduled six hours after its last committed turn. No offline fast-forward. Stop the worker by removing the flag and restarting; existing NPCs, stock and orders remain. No public NPC command endpoint. Leave disabled for the isolated pre-NPC CI fixtures.
+
+## Cultivation and professions
+Open /cultivation with the local token. Choose a primary profession, train with food (optionally a pill), break through at XP thresholds, and use specialist recipes. Secondary batches unlock at stage 1. Cultivation is voluntary; normal farm access is unchanged. Current regional extraction pools are finite, with no reset.

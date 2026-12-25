@@ -7,6 +7,7 @@ mod farm;
 mod inventory;
 mod market;
 mod npc;
+mod cultivation;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -35,6 +36,11 @@ pub enum StorageError {
     OrderLimit,
     MarketInvariant,
     NpcInvariant,
+    ProfessionLocked,
+    CultivationLimit,
+    BreakthroughRequired,
+    BreakthroughNotReady,
+    DepositExhausted,
 }
 
 impl From<sqlx::Error> for StorageError {

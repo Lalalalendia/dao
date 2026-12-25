@@ -5,6 +5,7 @@ pub mod farm;
 pub mod inventory;
 pub mod market;
 pub mod npc;
+pub mod cultivation;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;

@@ -172,6 +172,9 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
             FarmAction::Plant { crop: code } => {
                 if active.is_some() { return Err(StorageError::PlotOccupied); }
                 let spec = crop(code).ok_or(StorageError::InvalidCommand)?;
+                let profession:Option<String>=sqlx::query_scalar("SELECT profession FROM dao.cultivation WHERE character_id=$1")
+                    .bind(id).fetch_optional(&mut **tx).await?.flatten();
+                let yield_units=dao_engine::cultivation::crop_yield(spec.base_yield,profession.as_deref());
                 let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
                 spend_labor(tx, id, now, ACTION_LABOR).await?;
                 let used = inventory::consume(tx, id, spec.seed_code, 1,
@@ -186,7 +189,7 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
                      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id"
                 ).bind(cmd.plot_id).bind(spec.code).bind(now)
                     .bind(schedule.mature_at()).bind(schedule.expires_at())
-                    .bind(spec.base_yield).bind(spec.shelf_seconds).fetch_one(&mut **tx).await?;
+                    .bind(yield_units).bind(spec.shelf_seconds).fetch_one(&mut **tx).await?;
                 (planting_id,"plant",spec.code.to_owned(),spec.seed_code.to_owned(),-1,Some(batch))
             }
             FarmAction::Harvest { planting_id } => {
