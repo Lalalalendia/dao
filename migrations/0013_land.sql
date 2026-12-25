@@ -40,7 +40,7 @@ ALTER TABLE dao.plantings DROP CONSTRAINT plantings_status_check;
 DO $$
 DECLARE name text; n integer;
 BEGIN
- SELECT count(*),min(conname) INTO n,name FROM pg_constraint
+ SELECT count(*),min(conname::text) INTO n,name FROM pg_constraint
  WHERE conrelid='dao.plantings'::regclass AND contype='c'
  AND pg_get_constraintdef(oid) LIKE '%closed_at%' AND pg_get_constraintdef(oid) LIKE '%status%';
  IF n<>1 THEN RAISE EXCEPTION 'unexpected planting close constraint count: %',n; END IF;
