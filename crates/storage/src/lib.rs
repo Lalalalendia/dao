@@ -13,6 +13,7 @@ mod titles;
 mod sect;
 mod sect_projects;
 mod land;
+mod carrier;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -62,6 +63,8 @@ pub enum StorageError {
     LeaseExpired,
     LeaseOccupied,
     EmergencyUnavailable,
+    CarrierUnavailable,
+    CarrierLimit,
 }
 
 impl From<sqlx::Error> for StorageError {

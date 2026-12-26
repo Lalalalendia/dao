@@ -379,6 +379,7 @@ impl Storage {
             }
             sqlx::query("UPDATE dao.shipments SET status=$2,settled_at=$3 WHERE trade_id=$1")
                 .bind(trade).bind(if spoiled{"spoiled"}else{"delivered"}).bind(at).execute(&mut *tx).await?;
+            super::carrier::settle(&mut tx,trade,!spoiled,at).await?;
         }
         tx.commit().await?;
         Ok((expired.len(),due.len()))

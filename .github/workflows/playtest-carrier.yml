@@ -1,0 +1,62 @@
+name: DAO Carrier Economy
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/playtest-carrier.yml'
+      - 'crates/storage/src/carrier.rs'
+      - 'crates/engine/src/carrier.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-carrier-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {players: 1, days: 7, carrier: 1}
+          - {players: 1, days: 365, carrier: 0}
+          - {players: 1, days: 365, carrier: 1}
+          - {players: 10, days: 365, carrier: 0}
+          - {players: 10, days: 365, carrier: 1}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_playtest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_playtest_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_PLAYTEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_playtest_test
+      DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
+      DAO_PLAYTEST_DAYS: ${{ matrix.days }}
+      DAO_PLAYTEST_DISASTERS: "1"
+      DAO_PLAYTEST_POLICY: baseline
+      DAO_PLAYTEST_FISCAL: baseline
+      DAO_PLAYTEST_NPC_POLICY: baseline
+      DAO_PLAYTEST_CARRIER: ${{ matrix.carrier }}
+      DAO_PLAYTEST_REPORT: target/playtest-carrier-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.carrier }}.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Paid freight work economy
+        run: cargo test -p dao-storage --test playtest -- --ignored --nocapture
+      - name: Preserve daily measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: carrier-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.carrier }}
+          path: target/playtest-*.csv
+          if-no-files-found: warn

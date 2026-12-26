@@ -11,6 +11,7 @@ pub mod titles;
 pub mod sect;
 pub mod projects;
 pub mod land;
+pub mod carrier;
 
 pub const STARTER_BALANCE_MINOR: i64 = 10_000;
 pub const STARTER_PLOTS: i32 = 4;

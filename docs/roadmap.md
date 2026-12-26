@@ -20,6 +20,7 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-PLAYTEST-01B | Annual economics, matched 28-day scale runs, per-item/cohort diagnostics, scripted seller A/B | Extended reports, zero accounting discrepancies, identifiable bottlenecks |
 | DAO-ECON-FISCAL-PILOT | Test-only fiscal recycling A/B using settled charges | Compare yearly liquidity, useful goods, rations, and exact conservation |
 | DAO-ECON-NPC-01 | Test-only ablation of procurement, feasible offers, production priority and combined supply | Baseline default unchanged; compare human sales, cash, rations, actual tool/pill volumes and reconciliation |
+| DAO-CARRIER-01 | Optional paid expedition of real shipments using existing freight and shared labor | Real accelerated delivery, escrow, one payment or refund, no own trade or minting; annual income comparison |
 | DAO-PLAYTEST-01C | Browser interaction, throughput and evidence-based balance corrections | Real user feedback, profiling, repeatable economic comparison |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
