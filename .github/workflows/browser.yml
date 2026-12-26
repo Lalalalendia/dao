@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   chromium:
-    runs-on: ubuntu-latest
+    # Playwright 1.51 supports 24.04, not the current ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
       postgres:
@@ -51,6 +52,8 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Real browser gameplay and responsive layout
         shell: bash
+        env:
+          DAO_BROWSER_DB_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           mkdir -p target/browser
@@ -62,7 +65,9 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/readyz
-          python scripts/browser_smoke.py
+          # Only the disposable PostgreSQL service can be reached by the
+          # test clock helper. The web server gets no override setting.
+          python -u scripts/browser_smoke.py
       - name: Preserve screenshots and diagnostics
         if: always()
         uses: actions/upload-artifact@v4

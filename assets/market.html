@@ -73,7 +73,7 @@ function render(){
  $("own").replaceChildren(...snapshot.own_open.map(o=>{
   const tr=row([o.order_id,side(o.side),names[o.item_code]||o.item_code,money(o.limit_minor),o.remaining,o.expires_at<=snapshot.server_unix_seconds?"Истекла":new Date(o.expires_at*1000).toLocaleString("ru-RU")]);
   const td=node("td");for(const [label,kind] of [["Отмена","cancel"],["Сопоставить","match"]]){
-   const b=node("button",label);b.disabled=busy||!!pending||(kind==="match"&&o.expires_at<=snapshot.server_unix_seconds);
+   const b=node("button",label);b.disabled=busy||!!pending||bookItem!==current||(kind==="match"&&o.expires_at<=snapshot.server_unix_seconds);
    b.onclick=()=>send({kind,order_id:o.order_id});td.append(b);
   }tr.append(td);return tr;
  }));

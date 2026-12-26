@@ -5,6 +5,8 @@ No screenshot recognition, mocked game state, or production credentials.
 """
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -14,6 +16,46 @@ OUT = Path(os.environ.get("DAO_BROWSER_REPORT", "target/browser"))
 OUT.mkdir(parents=True, exist_ok=True)
 PAGES = ["/", "/world", "/farm", "/storage", "/market", "/npc",
          "/cultivation", "/disasters", "/titles", "/sects", "/land", "/carrier"]
+START = 22000 * 86400
+
+
+def fixture_sql(sql):
+    # Use the CI's explicit disposable service ID, not arbitrary URL/host.
+    # No runtime time-changing route or command is introduced.
+    container = os.environ["DAO_BROWSER_DB_CONTAINER"]
+    assert re.fullmatch(r"[a-f0-9]{64}", container), "expected disposable service container ID"
+    result = subprocess.run(
+        ["docker", "exec", "-i", container, "psql", "-X", "-U", "dao",
+         "-d", "dao_browser_test", "-v", "ON_ERROR_STOP=1", "-A", "-t", "-q"],
+        input=sql, text=True, capture_output=True, check=True, timeout=30,
+    )
+    return result.stdout.strip()
+
+
+def setup_clock():
+    # The server already migrated the schema, but neither a human nor an
+    # NPC can have been provisioned; refuse to change existing worlds.
+    fixture_sql(f"""
+      BEGIN;
+      DO $ BEGIN
+        IF current_database() <> 'dao_browser_test'
+           OR EXISTS(SELECT 1 FROM dao.characters)
+           OR to_regnamespace('browser_fixture') IS NOT NULL
+        THEN RAISE EXCEPTION 'expected fresh isolated browser world'; END IF;
+      END $;
+      CREATE SCHEMA browser_fixture;
+      CREATE TABLE browser_fixture.clock(id integer PRIMARY KEY CHECK(id=1),second bigint NOT NULL);
+      INSERT INTO browser_fixture.clock VALUES(1,{START});
+      CREATE OR REPLACE FUNCTION dao.game_second() RETURNS bigint
+      LANGUAGE sql VOLATILE AS $ SELECT second FROM browser_fixture.clock WHERE id=1 $;
+      COMMIT;
+    """)
+
+
+def advance_clock(at):
+    assert isinstance(at, int) and at >= START
+    result = fixture_sql(f"UPDATE browser_fixture.clock SET second={at} WHERE id=1 AND second<={at} RETURNING second;")
+    assert result == str(at), (at, result)
 
 
 def run(browser):
@@ -46,8 +88,8 @@ def run(browser):
         expect(page.locator(button)).to_be_enabled()
 
     def stock(item):
-        return next(x["usable_units"] for x in api("/api/v1/storage")["stock"]
-                    if x["item_code"] == item)
+        return next((x["usable_units"] for x in api("/api/v1/storage")["stock"]
+                     if x["item_code"] == item), 0)
 
     # Real first character provision through the browser.
     goto("/")
@@ -190,6 +232,44 @@ def run(browser):
     assert api("/api/v1/character")["balance_minor"] == 8760
     print("BROWSER_OK sect founding and donation")
 
+    # Complete the original crop lifecycle at exact server-side boundaries.
+    # Only the clock is advanced; all production and expiry remain real.
+    open_private("/farm", "#connect", "Хозяйство обновлено")
+    planted = next(p for p in api("/api/v1/farm")["plots"] if p["planting"])["planting"]
+    assert planted["yield_units"] == 10  # before profession was chosen
+    assert planted["mature_at"] == START + 1800
+    before = stock("rice")
+    advance_clock(planted["mature_at"])
+    page.locator("#refresh").click()
+    expect(page.locator(".soil.ready")).to_have_count(1)
+    page.locator(".plot").first.get_by_role("button", name="Собрать", exact=True).click()
+    expect(page.locator("#status")).to_contain_text("Собрано 10")
+    assert stock("rice") == before + 10
+    expect(page.locator(".soil.ready")).to_have_count(0)
+    assert api("/api/v1/farm")["plots"][0]["planting"] is None
+    rice_lots = api("/api/v1/storage")["batches"]
+    assert any(b["item_code"] == "rice" and b["quantity"] == 10
+               and b["created_at"] == planted["mature_at"]
+               and b["expires_at"] == planted["mature_at"] + 14 * 86400
+               for b in rice_lots)
+    page.locator(".plot").first.get_by_role("button", name="Посеять").click()
+    expect(page.locator(".soil.growing")).to_have_count(1)
+    planted = api("/api/v1/farm")["plots"][0]["planting"]
+    assert planted["yield_units"] == 12  # farmer bonus sampled on planting
+    before = stock("rice")
+    advance_clock(planted["expires_at"])
+    page.locator("#refresh").click()
+    expect(page.locator(".soil.spoiled")).to_have_count(1)
+    labor_before = api("/api/v1/farm")["labor_used"]
+    page.locator(".plot").first.get_by_role("button", name="Очистить", exact=True).click()
+    expect(page.locator("#status")).to_contain_text("Грядка очищена")
+    assert stock("rice") == before
+    assert api("/api/v1/farm")["labor_used"] == labor_before
+    expect(page.locator(".soil.spoiled")).to_have_count(0)
+    assert api("/api/v1/farm")["plots"][0]["planting"] is None
+    # Expired seed/crop history never creates a new harvest batch.
+    print("BROWSER_OK maturity, harvest age, profession snapshot, spoilage and free clear")
+
     # Authenticated read paths and real public pages, after commands.
     # Responsive layout is checked after load with actual populated state,
     # at desktop and a 360 CSS-pixel narrow mobile viewport.
@@ -242,13 +322,37 @@ def run(browser):
     (OUT / "layout.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
     assert not js_errors, js_errors
     assert not unexpected_http, unexpected_http
+    # Final database-side accounting is independent of UI observations.
+    assert fixture_sql("""SELECT
+       starter_reserve_minor+market_treasury_minor+land_treasury_minor+carrier_escrow_minor+
+       (SELECT COALESCE(sum(balance_minor),0) FROM dao.wallets)+
+       (SELECT COALESCE(sum(reserved_minor),0) FROM dao.market_orders)+
+       (SELECT COALESCE(sum(treasury_minor),0) FROM dao.sects)
+       FROM dao.world WHERE id=1;""") == "10000000"
+    assert fixture_sql("""WITH m AS(
+       SELECT batch_id,character_id,item_code,sum(delta) AS q FROM dao.inventory_movements GROUP BY 1,2,3
+       ) SELECT count(*) FROM m FULL JOIN dao.inventory_batches b
+       ON b.id=m.batch_id AND b.character_id=m.character_id AND b.item_code=m.item_code
+       WHERE COALESCE(m.q,0)<>COALESCE(b.quantity,0);""") == "0"
+    print("BROWSER_OK final money and personal stock reconciliation")
     print(f"BROWSER_COMPLETE pages={len(PAGES)} layouts={len(measurements)} js_errors=0 server_errors=0")
     context.close()
 
 
+setup_clock()
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(headless=True)
     try:
         run(browser)
+    except Exception:
+        # Keep a screenshot even when a command assertion fails before the
+        # responsive layout loop. Do not dump credentials or browser storage.
+        for context in browser.contexts:
+            for index, page in enumerate(context.pages):
+                try:
+                    page.screenshot(path=str(OUT / f"failure-{index}.png"), full_page=True, timeout=5000)
+                except Exception:
+                    pass
+        raise
     finally:
         browser.close()
