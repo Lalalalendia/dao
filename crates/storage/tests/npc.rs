@@ -138,6 +138,14 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
          WHERE t.buyer_id=$1 AND c.is_npc"
     ).bind(human.character_id).fetch_one(&pool).await.unwrap();
     assert!(trades>0,"player bids must interact with actual NPC offers");
+    // A real high bid for a crafted good must be considered ahead of
+    // unrelated crop surplus. This also covers role output buffers.
+    for item in ["tool","pill"]{
+        let filled:i64=sqlx::query_scalar("SELECT COALESCE(sum(quantity),0)::bigint FROM dao.market_trades
+            WHERE buyer_id=$1 AND item_code=$2")
+            .bind(human.character_id).bind(item).fetch_one(&pool).await.unwrap();
+        assert_eq!(filled,1,"specialist must offer its fresh output when a crossing buyer exists: {item}");
+    }
     let npc_to_npc:i64=sqlx::query_scalar(
         "SELECT count(*) FROM dao.market_trades t JOIN dao.characters a ON a.id=t.buyer_id
          JOIN dao.characters b ON b.id=t.seller_id WHERE a.is_npc AND b.is_npc"
@@ -176,6 +184,25 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     assert_eq!(reserve,9_850_000);
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.npc_turns").fetch_one(&pool).await.unwrap();
     assert_eq!(count,28);
+    let bad_procurement:i64=sqlx::query_scalar(
+       "SELECT count(*) FROM dao.market_orders o JOIN dao.npc_agents n ON n.character_id=o.owner_id
+        WHERE o.side='buy' AND (
+          (o.item_code IN ('ore','wood') AND n.role<>'artificer')
+          OR (o.item_code='tool' AND n.role='artificer')
+          OR (o.item_code='pill' AND n.role='alchemist')
+          OR (o.item_code='bamboo')
+          OR (o.item_code='herb' AND n.role<>'alchemist')
+        )"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(bad_procurement,0,"no speculative raw material or own-output purchases");
+    let mistimed:i64=sqlx::query_scalar(
+       "SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands k ON k.order_id=o.id
+        JOIN dao.npc_agents n ON n.character_id=o.owner_id
+        WHERE o.side='buy' AND k.action='buy' AND o.item_code IN ('pill','tool')
+         AND mod(split_part(k.request_id,'-',3)::bigint,
+           CASE WHEN o.item_code='pill' THEN 4 ELSE 8 END)<>1"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
     let bad:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades WHERE buyer_id=seller_id")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(bad,0);

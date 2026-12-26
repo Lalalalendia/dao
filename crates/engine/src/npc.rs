@@ -56,13 +56,50 @@ pub fn target(p:Profile,item:&str)->i64{
         "bamboo"=>2,
         "rice_seed"|"wheat_seed"=>2,
         "herb_seed"|"bamboo_seed"=>1,
-        "ore"=>if p.role=="artificer"{4}else{1},
-        "wood"=>if p.role=="artificer"{3}else{1},
+        // Ore and wood are recipe inputs for artificers, not staple goods.
+        // Extractors and other professions can sell all unused raw material.
+        "ore"=>if p.role=="artificer"{4}else{0},
+        "wood"=>if p.role=="artificer"{3}else{0},
         "pill"|"tool"=>1,
         _=>0,
     };
     if item==p.primary{base.max(8)}else if item.strip_suffix("_seed")==Some(p.primary){base.max(4)}else{base}
 }
+/// Optional consumption schedule, also used to bound procurement frequency.
+pub fn optional_period(item:&str)->Option<i64>{
+    match item{"pill"=>Some(4),"tool"=>Some(8),_=>None}
+}
+
+/// Procurement is distinct from storage and production targets. NPCs do
+/// not buy their own output or unrelated raw materials merely to stockpile.
+pub fn purchase_target(p:Profile,item:&str,turn:i64)->i64{
+    if recipe(p.role).is_some_and(|r|r.output==item){return 0;}
+    if let Some(period)=optional_period(item){
+        // One opportunity after each actual consumption interval.
+        return if turn>0&&turn.rem_euclid(period)==1{1}else{0};
+    }
+    let input=recipe(p.role).is_some_and(|r|r.inputs.iter().any(|(code,_)|*code==item));
+    if input||matches!(item,"rice"|"wheat"|"rice_seed"|"wheat_seed")||
+        item.strip_suffix("_seed")==Some(p.primary){
+        target(p,item)
+    }else{0}
+}
+/// Optional goods may use at most one fifth of the current available
+/// wallet. This is in addition to the existing protected cash floor.
+pub fn purchase_quantity(item:&str,need:i64,cash:i64,price:i64,food_stock:i64)->i32{
+    let food=matches!(item,"rice"|"wheat");
+    let n=buy_quantity(need,cash,price,food,food_stock);
+    if optional_period(item).is_some(){
+        if price<=0||food_stock<3{return 0;}
+        n.min(1).min(((cash.max(0)/5)/price).min(1) as i32)
+    }else{n}
+}
+/// A small visible sale buffer for specialists, plus bounded actual demand.
+/// No production rate, extraction reserve or daily labor is increased.
+pub fn profession_goal(p:Profile,item:&str,open_demand:i64)->i64{
+    target(p,item)+open_demand.clamp(2,4)
+}
+
 pub fn base_price(item:&str)->i64{
     match item{
         "rice"=>100,"wheat"|"herb"|"wood"=>200,"bamboo"|"ore"=>300,
@@ -100,6 +137,38 @@ mod tests{
                 assert!(r.extraction||!r.inputs.is_empty());
             }
         }
+    }
+    #[test]
+    fn specialized_procurement_and_optional_budget(){
+        let farmer=PROFILES[0];
+        let alchemist=PROFILES[1];
+        let miner=PROFILES[5];
+        let artificer=PROFILES[11];
+        assert_eq!(target(farmer,"ore"),0);
+        assert_eq!(target(artificer,"ore"),4);
+        assert_eq!(purchase_target(farmer,"ore",1),0);
+        assert_eq!(purchase_target(farmer,"wood",1),0);
+        assert_eq!(purchase_target(miner,"ore",1),0);
+        assert_eq!(purchase_target(artificer,"ore",2),4);
+        assert_eq!(purchase_target(artificer,"wood",2),3);
+        assert_eq!(purchase_target(artificer,"tool",1),0);
+        assert_eq!(purchase_target(alchemist,"herb",2),6);
+        assert_eq!(purchase_target(alchemist,"pill",1),0);
+        assert_eq!(purchase_target(farmer,"rice",2),8);
+        assert_eq!(purchase_target(farmer,"bamboo",2),0);
+        assert_eq!(purchase_target(farmer,"rice_seed",2),4);
+        for turn in 1..=16{
+            assert_eq!(purchase_target(farmer,"tool",turn),if turn%8==1{1}else{0});
+            assert_eq!(purchase_target(farmer,"pill",turn),if turn%4==1{1}else{0});
+        }
+        assert_eq!(purchase_quantity("tool",1,5000,1000,3),1);
+        assert_eq!(purchase_quantity("tool",1,4999,1000,3),0);
+        assert_eq!(purchase_quantity("pill",1,10000,500,2),0);
+        assert_eq!(purchase_quantity("pill",1,10000,0,3),0);
+        assert_eq!(purchase_quantity("rice",20,1000,100,0),2);
+        assert_eq!(profession_goal(miner,"ore",0),2);
+        assert_eq!(profession_goal(miner,"ore",99999),4);
+        assert_eq!(profession_goal(artificer,"tool",0),3);
     }
     #[test]
     fn budget_and_bounded_demand(){

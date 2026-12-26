@@ -19,6 +19,7 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-PLAYTEST-01A | Real PostgreSQL economy, virtual days, admission ceiling and short matrix | Per-day accounting, 1/10/100/1000 requests, measured economic outcomes |
 | DAO-PLAYTEST-01B | Annual economics, matched 28-day scale runs, per-item/cohort diagnostics, scripted seller A/B | Extended reports, zero accounting discrepancies, identifiable bottlenecks |
 | DAO-ECON-FISCAL-PILOT | Test-only fiscal recycling A/B using settled charges | Compare yearly liquidity, useful goods, rations, and exact conservation |
+| DAO-ECON-NPC-01 | Specialized procurement, real crossing-demand ranking, production before surplus planting | No speculative inputs, role output fills, annual money/stock reconciliation and human trade metrics |
 | DAO-PLAYTEST-01C | Browser interaction, throughput and evidence-based balance corrections | Real user feedback, profiling, repeatable economic comparison |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
