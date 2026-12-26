@@ -1,0 +1,30 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DAO — Перевозки</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px)}section,article{background:#23352b;border:1px solid #495a4d;border-radius:12px;padding:16px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.grid article{margin:0}button,input{font:inherit;padding:8px 12px;border:1px solid #6b826b;border-radius:7px;max-width:100%}input{background:#192a21;color:white}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.muted{color:#b6c3b4;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}</style></head>
+<body><main><nav><a href="/">DAO</a> · <a href="/market">Биржа</a> · <a href="/farm">Хозяйство</a></nav><h1>Перевозки</h1>
+<p>Ускоряйте реальные торговые рейсы из своего региона, расходуя общий запас труда. Сокращение оставшегося пути на 25%, не более 6 часов. Оплата после успешной доставки — до 90% уже уплаченного тарифа, не более 0,50 камня за единицу труда. За испорченный груз оплаты нет.</p>
+<section><div class="row"><input id="token" type="password" aria-label="Локальный токен" placeholder="Локальный токен" autocomplete="off"><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен.</p><p id="summary"></p></section>
+<section><h2>Доступные рейсы</h2><p class="muted">Нельзя брать собственные покупки или продажи. Максимум два незавершённых рейса. Условия пересчитываются при принятии заказа.</p><div id="offers" class="grid"></div></section>
+<section><h2>Мои рейсы</h2><div id="jobs" class="grid"></div></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
+const date=n=>new Date(n*1000).toLocaleString("ru-RU");
+const money=n=>(n/100).toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2});
+const names={rice:"Рис",wheat:"Пшеница",herb:"Травы",bamboo:"Бамбук",ore:"Руда",wood:"Древесина",pill:"Пилюли",tool:"Инструменты",rice_seed:"Семена риса",wheat_seed:"Семена пшеницы",herb_seed:"Семена трав",bamboo_seed:"Семена бамбука"};
+const regions={plains:"Равнины",north:"Север",mountains:"Горы",spirit_forest:"Духовный лес",marsh:"Болота",wastes:"Пустоши",spirit_valleys:"Духовные долины"};
+let token="",v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/carrier",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
+function render(){const block=busy||!v||!!pending;$("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
+ $("summary").textContent=v?(regions[v.region]||v.region)+" · труд: "+v.labor_remaining+" · рейсы: "+v.active+"/"+v.active_limit+" · заработано: "+money(v.earned_minor)+" камней":"";
+ $("offers").replaceChildren(...(v?.offers||[]).map(o=>{const a=node("article");a.append(node("strong",(names[o.item_code]||o.item_code)+" × "+o.quantity),node("p",(regions[o.from_region]||o.from_region)+" → "+(regions[o.to_region]||o.to_region)),node("p","Доставка: "+date(o.original_arrival_at)+" → "+date(o.arrival_at)),node("p","Оплата "+money(o.wage_minor)+" · труд "+o.labor),button("Взять рейс",()=>{if(confirm("Потратить "+o.labor+" труда на ускоренную доставку?"))send(o.trade_id);},block||v.active>=v.active_limit||o.labor>v.labor_remaining));return a;}));
+ if(v&&!v.offers.length)$("offers").append(node("p","Нет подходящих рейсов. Обновите список позднее."));
+ $("jobs").replaceChildren(...(v?.jobs||[]).map(j=>{const a=node("article");a.append(node("strong",(names[j.item_code]||j.item_code)+" × "+j.quantity+" → "+(regions[j.to_region]||j.to_region)),node("p",({pending:"В пути",paid:"Оплачено",refunded:"Груз испорчен, оплата отменена"})[j.status]||j.status),node("p","Прибытие: "+date(j.arrival_at)),node("p","Вознаграждение: "+money(j.wage_minor)+" камней"));return a;}));
+}
+async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){$("status").textContent=e.message;}finally{busy=false;render();}}
+$("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="";if(t&&t!==token){token=t;pending=null;v=null;}if(!token)throw Error("Введите токен.");v=await api();$("status").textContent="Данные обновлены.";});
+function execute(){return task(async()=>{if(!pending)return;try{await api(pending);pending=null;v=await api();$("status").textContent="Рейс принят. Оплата после доставки.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{v=await api();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
+function send(id){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),trade_id:id};execute();}
+$("retry").onclick=execute;render();
+</script></body></html>

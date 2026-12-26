@@ -21,6 +21,7 @@ mod disaster;
 mod titles;
 mod sect;
 mod land;
+mod carrier;
 
 #[derive(Clone)]
 struct AppState {
@@ -97,6 +98,8 @@ async fn main() {
         .route("/titles", get(titles::page))
         .route("/sects", get(sect::page))
         .route("/land", get(land::page))
+        .route("/carrier", get(carrier::page))
+        .route("/api/v1/carrier", get(carrier::view).post(carrier::claim))
         .route("/api/v1/land", get(land::view).post(land::command))
         .route("/api/v1/sects", get(sect::list))
         .route("/api/v1/sect-rank", get(sect::rank))
@@ -162,6 +165,7 @@ fn storage_error(error: StorageError) -> Response {
     match error {
         StorageError::ReserveExhausted => (StatusCode::CONFLICT, "starter reserve exhausted").into_response(),
         StorageError::LandExhausted => (StatusCode::CONFLICT, "eligible land exhausted").into_response(),
+        StorageError::CarrierUnavailable | StorageError::CarrierLimit => (StatusCode::CONFLICT, "carrier work unavailable or active limit reached").into_response(),
         StorageError::LeaseMissing => (StatusCode::NOT_FOUND, "lease not found").into_response(),
         StorageError::LeaseLimit | StorageError::LeaseExpired | StorageError::LeaseOccupied | StorageError::EmergencyUnavailable => (StatusCode::CONFLICT, "land lease unavailable or occupied").into_response(),
         StorageError::InvalidWindow => (StatusCode::BAD_REQUEST, "invalid map window").into_response(),
