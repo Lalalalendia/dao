@@ -38,7 +38,7 @@ impl Active {
 }
 
 pub(super) async fn now(tx: &mut Tx<'_>) -> Result<i64, StorageError> {
-    Ok(sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+    Ok(sqlx::query_scalar("SELECT dao.game_second()")
         .fetch_one(&mut **tx).await?)
 }
 

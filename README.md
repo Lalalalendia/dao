@@ -60,3 +60,6 @@ The /sects page offers fixed useful projects during eligible disasters: group wa
 
 ## Land
 Open /land for individual expansion and emergency leases. All starter plots are permanent; rental plots disappear from active views at exact expiry and are reclaimed by the bounded worker. No automatic renewal, rent refund or additional labor. Harvest in time.
+
+## Economy playtest
+The DAO Playtest workflow runs real PostgreSQL transactions in a separate disposable database with accelerated game time, and publishes daily CSV reports. The normal server has no time override. The fixed 1,000-character starter reserve includes 14 NPCs, so at most 986 humans can be admitted without a separately approved funding change. The workflow reports economic outcomes without asserting uncalibrated success thresholds. Do not run the ignored playtest against any existing or production database.

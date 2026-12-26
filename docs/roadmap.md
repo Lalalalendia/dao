@@ -16,7 +16,8 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-TITLE-01 | Hidden titles, three active slots, global leaderboard | No duplicate award or money-transfer ranking points |
 | DAO-SECT-01A/B | Shared treasury, rotating stocks, paid tasks, collective wards and repairs | Accounting, access rules, no mandatory work |
 | DAO-LAND-01 | Individual prepaid and emergency leases, renewal, expiry and plot reclamation | Finite parcels, starter protection, historical receipts, no double claim, rent reconciliation |
-| DAO-PLAYTEST-01 | Browser UX, manual human playtest, simulation parity | Real user feedback, 1/10/100/1000 agent runs, profiling |
+| DAO-PLAYTEST-01A | Real PostgreSQL economy, virtual days, admission ceiling and short matrix | Per-day accounting, 1/10/100/1000 requests, measured economic outcomes |
+| DAO-PLAYTEST-01B | Annual runs, actual browser interaction, throughput and balance corrections | Extended scenario reports, real human feedback and profiling |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
 MVP: WORLD/FARM/STORAGE/MARKET/NPC plus modest cultivation. Land trading, sects, advanced contracts, credit, insurance, PvP and monetization are not launch blockers. Keep one world and no seasonal wipe; no permanent connection required. Balance is provisional until human testing.
