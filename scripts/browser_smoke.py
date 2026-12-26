@@ -27,8 +27,11 @@ def fixture_sql(sql):
     result = subprocess.run(
         ["docker", "exec", "-i", container, "psql", "-X", "-U", "dao",
          "-d", "dao_browser_test", "-v", "ON_ERROR_STOP=1", "-A", "-t", "-q"],
-        input=sql, text=True, capture_output=True, check=True, timeout=30,
+        input=sql, text=True, capture_output=True, check=False, timeout=30,
     )
+    if result.returncode:
+        # All SQL here is synthetic fixture data, not user credentials.
+        raise RuntimeError(f"Browser fixture SQL failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -37,25 +40,30 @@ def setup_clock():
     # NPC can have been provisioned; refuse to change existing worlds.
     fixture_sql(f"""
       BEGIN;
-      DO $ BEGIN
-        IF current_database() <> 'dao_browser_test'
-           OR EXISTS(SELECT 1 FROM dao.characters)
-           OR to_regnamespace('browser_fixture') IS NOT NULL
-        THEN RAISE EXCEPTION 'expected fresh isolated browser world'; END IF;
-      END $;
+      LOCK TABLE dao.characters IN SHARE ROW EXCLUSIVE MODE;
+      CREATE TEMP TABLE browser_world_guard (
+        fresh boolean NOT NULL CONSTRAINT fresh_disposable_world_required CHECK(fresh)
+      ) ON COMMIT DROP;
+      INSERT INTO browser_world_guard
+      SELECT current_database() = 'dao_browser_test'
+        AND NOT EXISTS(SELECT 1 FROM dao.characters)
+        AND to_regnamespace('browser_fixture') IS NULL;
       CREATE SCHEMA browser_fixture;
       CREATE TABLE browser_fixture.clock(id integer PRIMARY KEY CHECK(id=1),second bigint NOT NULL);
       INSERT INTO browser_fixture.clock VALUES(1,{START});
       CREATE OR REPLACE FUNCTION dao.game_second() RETURNS bigint
-      LANGUAGE sql VOLATILE AS $ SELECT second FROM browser_fixture.clock WHERE id=1 $;
+      LANGUAGE sql VOLATILE AS 'SELECT second FROM browser_fixture.clock WHERE id=1';
       COMMIT;
     """)
+    assert fixture_sql("SELECT dao.game_second();") == str(START)
+    print("BROWSER_OK isolated database clock installed")
 
 
 def advance_clock(at):
     assert isinstance(at, int) and at >= START
     result = fixture_sql(f"UPDATE browser_fixture.clock SET second={at} WHERE id=1 AND second<={at} RETURNING second;")
     assert result == str(at), (at, result)
+    assert fixture_sql("SELECT dao.game_second();") == str(at)
 
 
 def run(browser):
@@ -151,7 +159,8 @@ def run(browser):
     # All market orders below are genuine and have no counterparties.
     open_private("/market", "#open", "Биржа обновлена")
     expect(page.locator("#overview tr")).to_have_count(12)
-    assert api("/api/v1/market/overview")["items"][0]["stock_units"] == 3
+    rice = next(x for x in api("/api/v1/market/overview")["items"] if x["item_code"] == "rice")
+    assert rice["stock_units"] == 3
     page.locator('#overview tr[data-item="wheat"] button').click()
     expect(page.locator("#item")).to_have_value("wheat")
     expect(page.locator("#buybtn")).to_be_enabled()
@@ -316,10 +325,10 @@ def run(browser):
             name = path.strip("/") or "home"
             page.screenshot(path=str(OUT / f"{mode}-{name}.png"), full_page=True, animations="disabled")
             measurements.append({"page": path, "mode": mode, **measured})
+            (OUT / "layout.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
+            print(f"BROWSER_LAYOUT {mode} {path} {measured['document']}/{measured['viewport']}")
             assert measured["document"] <= measured["viewport"] + 1, (path, mode, measured)
             assert not measured["overflow"], (path, mode, measured)
-            print(f"BROWSER_LAYOUT {mode} {path} {measured['document']}/{measured['viewport']}")
-    (OUT / "layout.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
     assert not js_errors, js_errors
     assert not unexpected_http, unexpected_http
     # Final database-side accounting is independent of UI observations.
