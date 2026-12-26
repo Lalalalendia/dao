@@ -1,0 +1,73 @@
+name: DAO Browser
+on:
+  pull_request:
+    paths:
+      - 'assets/**'
+      - 'crates/web/**'
+      - 'crates/contracts/**'
+      - 'crates/storage/**'
+      - 'migrations/**'
+      - 'scripts/browser_smoke.py'
+      - '.github/workflows/browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-browser-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_browser_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_browser_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_browser_test
+      DAO_DEV_TOKEN: dao-ci-browser-only-token-not-production-12345
+      DAO_PORT: "8080"
+      DAO_NPC_ENABLED: "0"
+      DAO_DISASTER_ENABLED: "0"
+      DAO_BROWSER_REPORT: target/browser
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build -p dao-web
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Real browser gameplay and responsive layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/browser
+          target/debug/dao-web > target/browser/server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat target/browser/server.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/readyz
+          python scripts/browser_smoke.py
+      - name: Preserve screenshots and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dao-browser-report
+          path: target/browser/
+          if-no-files-found: warn
+          retention-days: 7
