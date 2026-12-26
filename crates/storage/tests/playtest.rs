@@ -3,6 +3,7 @@
 use dao_contracts::{
     cultivation::{CultAction,CultCommand},farm::{FarmAction,FarmCommand,FarmView},
     inventory::{InventoryAction,InventoryCommand},land::{LandAction,LandCommand},
+    carrier::CarrierCommand,
     market::{MarketAction,MarketCommand},sect::{SectAction,SectCommand},
     titles::EquipTitle,Subject,
 };
@@ -26,7 +27,7 @@ fn expected(e:&StorageError)->bool{
         StorageError::LeaseExpired|StorageError::LeaseOccupied|StorageError::LandExhausted|
         StorageError::EmergencyUnavailable|StorageError::TitleLocked|StorageError::TitleSlotBusy|
         StorageError::TitleAlreadyEquipped|StorageError::SectLimit|StorageError::SectMembership|
-        StorageError::ProjectUnavailable)
+        StorageError::ProjectUnavailable|StorageError::CarrierUnavailable|StorageError::CarrierLimit)
 }
 #[derive(Default,Debug)]
 struct Counts{attempted:u64,accepted:u64,rejected:u64}
@@ -287,13 +288,37 @@ fn fiscal_candidate_rates(){
     assert_eq!(Fiscal::ReducedLeak.rates(),(90,80));
 }
 
+// The same human subjects optionally take one real local-origin job per
+// ordinary visit, after farm/trade actions. No extra labor or fiscal grant.
+async fn carrier_visit(s:&Storage,p:&Player,day:i64,phase:i64)->Counts{
+    let mut counts=Counts::default();
+    let v=s.carrier(&p.subject).await.unwrap();
+    if v.active<v.active_limit{
+        if let Some(o)=v.offers.iter().filter(|o|o.labor<=v.labor_remaining)
+            .max_by_key(|o|(o.wage_minor/i64::from(o.labor),o.wage_minor,std::cmp::Reverse(o.trade_id))){
+            let cmd=CarrierCommand{request_id:format!("play-carrier-{:05}-{:04}-{}",p.index,day,phase),trade_id:o.trade_id};
+            counts.take(s.carrier_claim(&p.subject,&cmd).await);
+        }
+    }
+    counts
+}
+async fn carrier_metrics(p:&PgPool)->(i64,i64,i64,i64,i64,i64,i64,i64,i64){
+    sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE z.paid),count(*) FILTER(WHERE z.paid=false),
+      count(*) FILTER(WHERE z.trade_id IS NULL),
+      COALESCE(sum(j.wage_minor) FILTER(WHERE z.paid),0)::bigint,
+      COALESCE(sum(j.wage_minor) FILTER(WHERE z.trade_id IS NULL),0)::bigint,
+      COALESCE(sum(j.labor),0)::bigint,COALESCE(sum(j.original_arrival_at-j.arrival_at) FILTER(WHERE z.paid),0)::bigint,
+      count(DISTINCT j.character_id) FILTER(WHERE z.paid)
+      FROM dao.carrier_jobs j LEFT JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id")
+      .fetch_one(p).await.unwrap()
+}
 async fn settle(s:&Storage){
     for _ in 0..10_000{if s.market_maintenance().await.unwrap()==(0,0){break;}}
     for _ in 0..2_000{if !s.land_maintenance().await.unwrap(){break;}}
 }
 async fn audit(p:&PgPool){
     let money:i64=sqlx::query_scalar(
-      "SELECT (starter_reserve_minor+market_treasury_minor+land_treasury_minor+
+      "SELECT (starter_reserve_minor+market_treasury_minor+land_treasury_minor+carrier_escrow_minor+
        (SELECT COALESCE(sum(balance_minor),0) FROM dao.wallets)+
        (SELECT COALESCE(sum(reserved_minor),0) FROM dao.market_orders)+
        (SELECT COALESCE(sum(treasury_minor),0) FROM dao.sects))::bigint FROM dao.world WHERE id=1"
@@ -306,6 +331,7 @@ async fn audit(p:&PgPool){
         UNION ALL SELECT character_id,wallet_delta FROM dao.sect_cash_events
         UNION ALL SELECT character_id,-fee_minor FROM dao.land_commands
         UNION ALL SELECT character_id,freight_return+fee_return FROM playtest_fixture.fiscal_rebates
+        UNION ALL SELECT j.character_id,j.wage_minor FROM dao.carrier_jobs j JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id WHERE z.paid
        ), totals AS (SELECT id,sum(delta) AS delta FROM legs GROUP BY id)
        SELECT count(*) FROM dao.wallets w JOIN dao.ledger l ON l.character_id=w.character_id AND l.kind='starter_grant'
        LEFT JOIN totals t ON t.id=w.character_id WHERE w.balance_minor<>l.amount_minor+COALESCE(t.delta,0)"),
@@ -319,7 +345,18 @@ async fn audit(p:&PgPool){
       ("reserved goods","WITH h AS(SELECT batch_id,owner_id,sum(remaining) AS units FROM dao.market_orders WHERE status='open' AND side='sell' GROUP BY batch_id,owner_id)
        SELECT count(*) FROM h FULL JOIN dao.inventory_batches b ON h.batch_id=b.id AND h.owner_id=b.character_id WHERE COALESCE(h.units,0)<>COALESCE(b.reserved_units,0)"),
       ("land reserve","SELECT count(*) FROM dao.world WHERE land_treasury_minor<>(SELECT COALESCE(sum(fee_minor),0) FROM dao.land_commands)"),
-      ("market reserve","SELECT count(*) FROM dao.world WHERE market_treasury_minor<>(SELECT COALESCE(sum(treasury_delta),0) FROM dao.market_cash_events)-(SELECT COALESCE(sum(freight_return+fee_return),0) FROM playtest_fixture.fiscal_rebates)"),
+      ("market reserve","SELECT count(*) FROM dao.world WHERE market_treasury_minor+carrier_escrow_minor<>(SELECT COALESCE(sum(treasury_delta),0) FROM dao.market_cash_events)-(SELECT COALESCE(sum(freight_return+fee_return),0) FROM playtest_fixture.fiscal_rebates)-(SELECT COALESCE(sum(j.wage_minor),0) FROM dao.carrier_jobs j JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id WHERE z.paid)"),
+      ("carrier escrow","SELECT count(*) FROM dao.world WHERE carrier_escrow_minor<>(SELECT COALESCE(sum(j.wage_minor),0) FROM dao.carrier_jobs j LEFT JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id WHERE z.trade_id IS NULL)"),
+      ("carrier jobs","SELECT count(*) FROM dao.carrier_jobs j JOIN dao.market_trades t ON t.id=j.trade_id JOIN dao.shipments s ON s.trade_id=j.trade_id
+        JOIN dao.characters c ON c.id=j.character_id LEFT JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id
+        WHERE c.is_npc OR c.region<>s.from_region OR c.id IN (t.buyer_id,t.seller_id)
+        OR j.original_arrival_at<>t.arrival_at OR j.arrival_at<>s.arrival_at OR j.claimed_at<t.occurred_at
+        OR j.wage_minor<>LEAST(t.freight_minor*9/10,j.labor*50)
+        OR (s.status='pending')<>(z.trade_id IS NULL)
+        OR (z.trade_id IS NOT NULL AND (z.paid<>(s.status='delivered') OR z.settled_at<>s.settled_at))"),
+      ("carrier labor","WITH j AS(SELECT character_id,claimed_at/86400 AS day,sum(labor) AS used FROM dao.carrier_jobs GROUP BY 1,2)
+       SELECT count(*) FROM j LEFT JOIN dao.farm_labor l ON l.character_id=j.character_id AND l.day_number=j.day WHERE j.used>COALESCE(l.used,0)"),
+      ("carrier active cap","SELECT count(*) FROM (SELECT j.character_id FROM dao.carrier_jobs j LEFT JOIN dao.carrier_settlements z ON z.trade_id=j.trade_id WHERE z.trade_id IS NULL GROUP BY j.character_id HAVING count(*)>2) a"),
       ("fiscal eligibility","SELECT count(*) FROM playtest_fixture.fiscal_rebates r JOIN dao.market_trades t ON t.id=r.trade_id
        LEFT JOIN dao.shipments s ON s.trade_id=t.id
        WHERE r.character_id<>t.seller_id OR r.freight_return>t.freight_minor*90/100
@@ -466,11 +503,13 @@ async fn real_economy_playtest(){
     let demand_aware=policy=="demand";
     let fiscal_name=std::env::var("DAO_PLAYTEST_FISCAL").unwrap_or("baseline".into());
     let fiscal=Fiscal::parse(&fiscal_name);
+    let carrier_enabled=std::env::var("DAO_PLAYTEST_CARRIER").unwrap_or("0".into())=="1";
+    assert!(!carrier_enabled||fiscal==Fiscal::Baseline,"cannot combine carrier wages and experimental freight rebates");
     let npc_name=std::env::var("DAO_PLAYTEST_NPC_POLICY").unwrap_or("baseline".into());
     let npc_policy=dao_engine::npc::Policy::parse(&npc_name).expect("known NPC policy");
     #[cfg(not(feature="npc-experiment"))]
     assert_eq!(npc_policy,dao_engine::npc::Policy::Baseline,"experiment feature required");
-    println!("POLICY {policy} FISCAL {fiscal_name} NPC {npc_name}");
+    println!("POLICY {policy} FISCAL {fiscal_name} NPC {npc_name} CARRIER {carrier_enabled}");
     assert!((1..=1000).contains(&requested)&&(1..=365).contains(&days));
     let p=PgPool::connect(&url).await.unwrap();
     let (db,fresh)=sqlx::query_as::<_,(String,bool)>("SELECT current_database(),to_regnamespace('dao') IS NULL AND to_regnamespace('playtest_fixture') IS NULL")
@@ -540,6 +579,8 @@ async fn real_economy_playtest(){
     let mut out=BufWriter::new(std::fs::File::create(path).unwrap());
     writeln!(out,"day,requested,admission_rejected,disasters,human_attempted,human_accepted,human_rejected,wall_ms,admitted,npc_turns,npc_missed,human_rice_and_wheat,human_cash_below_8,stage_ge_1,stage_sum,trades,trade_units,buy_requested,buy_filled,delivered,shipment_spoiled,discarded_units,forfeited_crops,held_leases,published_events,sect_projects,market_treasury_minor,land_treasury_minor,starter_reserve_minor,player_deposits,npc_deposits,title_awards").unwrap();
     let mut counts=Counts::default();
+    let mut carrier_report=BufWriter::new(std::fs::File::create(path.with_extension("carrier.csv")).unwrap());
+    writeln!(carrier_report,"day,enabled,claimed,paid,refunded,pending,earned_minor,escrow_minor,labor,saved_seconds,earners").unwrap();
     let mut fiscal_report=BufWriter::new(std::fs::File::create(path.with_extension("fiscal.csv")).unwrap());
     writeln!(fiscal_report,"day,policy,rebated_trades,freight_return_minor,fee_return_minor,issued_minor,market_treasury_minor,land_treasury_minor,human_cash_minor,human_escrow_minor,npc_cash_minor,npc_escrow_minor").unwrap();
     let mut details=BufWriter::new(std::fs::File::create(path.with_extension("items.csv")).unwrap());
@@ -576,6 +617,11 @@ async fn real_economy_playtest(){
                     }
                     for t in tasks{counts.add(t.await.unwrap());}
                 }
+                if carrier_enabled{
+                    for i in 0..players.len(){
+                        counts.add(carrier_visit(&s,&players[(i+offset)%players.len()],day,phase).await);
+                    }
+                }
             }
             settle(&s).await;
             fiscal_settle(&p,fiscal).await;
@@ -592,6 +638,12 @@ async fn real_economy_playtest(){
         // useful even if artifact retrieval is unavailable or expired.
         let checkpoint=day==0||day==days-1||(day+1)%7==0;
         diagnostics(&p,day+1,&mut details,&mut cohorts,&mut flow,checkpoint).await;
+        let (claimed,paid,refunded,pending,earned,escrow,labor,saved,earners)=carrier_metrics(&p).await;
+        assert_eq!(claimed,paid+refunded+pending);
+        if !carrier_enabled{assert_eq!(claimed,0);}
+        let carrier_line=format!("{},{},{claimed},{paid},{refunded},{pending},{earned},{escrow},{labor},{saved},{earners}",day+1,if carrier_enabled{1}else{0});
+        writeln!(carrier_report,"{carrier_line}").unwrap();carrier_report.flush().unwrap();
+        if checkpoint{println!("PLAYTEST_CARRIER {carrier_line}");}
         let (rebated,freight,fee)=fiscal_metrics(&p).await;
         if fiscal==Fiscal::Baseline{assert_eq!((rebated,freight,fee),(0,0,0));}
         if fiscal==Fiscal::Freight{assert_eq!(fee,0);}
@@ -615,6 +667,10 @@ async fn real_economy_playtest(){
         }
     }
     assert!(counts.accepted>0);
+    if carrier_enabled{
+        let (_,paid,_,_,earned,_,labor,saved,_)=carrier_metrics(&p).await;
+        assert!(paid>0&&earned>0&&labor>0&&saved>0,"carrier scenario must exercise real paid delivery");
+    }
     assert_eq!(counts.attempted,counts.accepted+counts.rejected);
     assert_eq!(s.npcs().await.unwrap().len(),14);
     let restart=Storage::connect(&url).await.unwrap();
