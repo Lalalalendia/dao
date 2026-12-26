@@ -1,8 +1,8 @@
 # Annual economy observations and fiscal candidate
 Source: PR #15 SHA 27306efa72e83c971e298c38d9c9806bc8fe1d62,
 [extended run 51956183695](https://github.com/Lalalalendia/dao/actions/runs/51956183695).
-Six completed baseline jobs, all passed conservation. Demand-aware 986-player
-variant remained in progress at extraction; no result claimed.
+All seven extended jobs passed conservation; PR #15 merged to main
+at c47edc2c045ab5787997bf5e0214ae046ba10d05. Figures are from final checkpoint logs.
 
 ## Annual baseline
 Amounts in minor units unless otherwise stated. Only already issued funds
@@ -37,6 +37,24 @@ Many sell submissions are unsold; do not infer unique inventory from
 cumulative offer volume. Pills produced by humans 5385 units, but human
 agents offered none; this is also a test-agent choice/retention problem,
 not proof that game production is insufficient.
+
+## Matched seller-policy A/B at 986 humans
+| Policy | Trades | Human buy filled/submitted | Human sell filled/offered | Tools bought/requested | Pills bought/requested | Human food ready | Human cash below 800 |
+|---|---:|---|---|---|---|---|---:|
+|Surplus-first|12531|18663/57104|18319/227315|38/4036|3/19558|986/986|0|
+|Demand-first|18686|24358/43962|24192/216194|197/197|3/18231|983/986|2|
+
+Matched horizon of 28 days, weather on, otherwise same server economy.
+Human buy-volume execution rose from 32.68% to 55.41%, trades by 49.12%.
+Human/human trades rose from 10277 to 16398. Actual tool production
+rose from 964 to 1711 human units; pill offers remained zero and
+human pill fills remained 3, despite 5394 produced in demand-first case.
+Order submissions include repeated demand; 197/197 tools is not
+evidence of unrestricted tool availability. Public treasuries hold
+320472 versus 422838 minor after the two runs; greater turnover
+increases leakage. This supports a market-aware UI and test strategy,
+not a blanket claim that automated pricing fixes all balance problems.
+A single concurrent run per variant does not establish variance.
 
 ## Fiscal experiment — test only
 Compare baseline with freight (90% of actually paid freight credited to
