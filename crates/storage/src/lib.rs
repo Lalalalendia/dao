@@ -146,7 +146,7 @@ const VIEW: &str = "SELECT c.id, c.region, w.balance_minor,
     (SELECT count(*) FROM dao.active_plots p WHERE p.character_id = c.id),
     (SELECT COALESCE(sum(b.quantity-b.reserved_units), 0) FROM dao.inventory_batches b
         WHERE b.character_id = c.id AND b.available_at IS NULL AND right(b.item_code, 5) = '_seed'
-          AND (b.expires_at IS NULL OR b.expires_at > now()))
+          AND (b.expires_at IS NULL OR b.expires_at > to_timestamp(dao.game_second())))
     FROM dao.characters c JOIN dao.wallets w ON w.character_id = c.id
     WHERE c.subject = $1";
 

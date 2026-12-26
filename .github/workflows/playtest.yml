@@ -1,0 +1,58 @@
+name: DAO Playtest
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'migrations/**'
+      - '.github/workflows/playtest.yml'
+  workflow_dispatch:
+    inputs:
+      extended:
+        description: 'Run 365-day 1/10-player scenarios (instead of short matrix)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: dao-playtest-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.extended && '[{"players":1,"days":365,"disasters":0},{"players":1,"days":365,"disasters":1},{"players":10,"days":365,"disasters":1}]' || '[{"players":1,"days":28,"disasters":0},{"players":1,"days":28,"disasters":1},{"players":10,"days":28,"disasters":0},{"players":10,"days":28,"disasters":1},{"players":100,"days":7,"disasters":1},{"players":1000,"days":3,"disasters":1}]') }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_playtest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_playtest_test"
+          --health-interval 5s
+          --health-timeout 12s
+          --health-retries 12
+    env:
+      DAO_PLAYTEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_playtest_test
+      DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
+      DAO_PLAYTEST_DAYS: ${{ matrix.days }}
+      DAO_PLAYTEST_DISASTERS: ${{ matrix.disasters }}
+      DAO_PLAYTEST_REPORT: target/playtest-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.disasters }}.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Real transactional economy
+        run: cargo test -p dao-storage --test playtest -- --ignored --nocapture
+      - name: Preserve daily measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playtest-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.disasters }}
+          path: target/playtest-*.csv
+          if-no-files-found: warn
