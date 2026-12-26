@@ -12,6 +12,7 @@ mod disaster;
 mod titles;
 mod sect;
 mod sect_projects;
+mod land;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -56,6 +57,11 @@ pub enum StorageError {
     SectNameTaken,
     SectMissing,
     ProjectUnavailable,
+    LeaseLimit,
+    LeaseMissing,
+    LeaseExpired,
+    LeaseOccupied,
+    EmergencyUnavailable,
 }
 
 impl From<sqlx::Error> for StorageError {
@@ -137,7 +143,7 @@ impl Storage {
 }
 
 const VIEW: &str = "SELECT c.id, c.region, w.balance_minor,
-    (SELECT count(*) FROM dao.plots p WHERE p.character_id = c.id),
+    (SELECT count(*) FROM dao.active_plots p WHERE p.character_id = c.id),
     (SELECT COALESCE(sum(b.quantity-b.reserved_units), 0) FROM dao.inventory_batches b
         WHERE b.character_id = c.id AND b.available_at IS NULL AND right(b.item_code, 5) = '_seed'
           AND (b.expires_at IS NULL OR b.expires_at > now()))

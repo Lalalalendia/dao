@@ -44,6 +44,7 @@ jobs:
       DAO_TITLE_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_title_test
       DAO_SECT_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_sect_test
       DAO_PROJECT_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_project_test
+      DAO_LAND_TEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_land_test
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -73,6 +74,9 @@ jobs:
       - name: Create isolated collective project world
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_project_test'
       - run: cargo test -p dao-storage --test sect_projects -- --ignored
+      - name: Create isolated land world
+        run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_land_test'
+      - run: cargo test -p dao-storage --test land -- --ignored
       - run: cargo run -p dao-simulation
       - run: cargo build -p dao-web
       - name: HTTP smoke and local identity
@@ -127,3 +131,18 @@ jobs:
           curl -fsS http://127.0.0.1:8081/npc | grep -q 'Хозяйства мира'
           curl -fsS http://127.0.0.1:8081/api/v1/npcs > /tmp/npcs.json
           python3 -c 'import json,collections; a=json.load(open("/tmp/npcs.json")); assert len(a)==14; assert set(collections.Counter(x["region"] for x in a).values())=={2}; assert all(x["turns"]>=1 and "character_id" not in x and "subject" not in x for x in a)'
+      - name: Land HTTP server and lease lifecycle
+        shell: bash
+        env:
+          DAO_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_land_test
+          DAO_PORT: "8082"
+        run: |
+          set -euo pipefail
+          target/debug/dao-web > /tmp/dao-land-ci.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/dao-land-ci.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8082/readyz; then break; fi
+            sleep 1
+          done
+          python3 scripts/land_smoke.py

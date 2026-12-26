@@ -65,15 +65,18 @@ impl Storage {
         let rows = sqlx::query_as::<_, (i64,i64,String,i64,i64,i64,i32,i64)>(
             "SELECT p.plot_id,p.id,p.crop_code,p.planted_at,p.mature_at,p.expires_at,p.yield_units,p.shelf_seconds
              FROM dao.plantings p JOIN dao.plots l ON l.id=p.plot_id
-             WHERE l.character_id=$1 AND p.status='active'"
-        ).bind(id).fetch_all(&mut *tx).await?;
+             LEFT JOIN dao.land_leases z ON z.id=l.lease_id
+             WHERE l.character_id=$1 AND p.status='active'
+             AND (l.lease_id IS NULL OR (z.released_at IS NULL AND z.ends_at>$2))"
+        ).bind(id).bind(now).fetch_all(&mut *tx).await?;
         let mut active = rows.into_iter().map(|(plot,id,crop,planted_at,mature_at,expires_at,yield_units,shelf_seconds)| {
             (plot, Active { id,crop,planted_at,mature_at,expires_at,yield_units,shelf_seconds }.view(now))
         }).collect::<BTreeMap<_,_>>();
-        let plots = sqlx::query_as::<_, (i64,i32)>(
-            "SELECT id,slot FROM dao.plots WHERE character_id=$1 ORDER BY slot"
-        ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(|(plot_id,slot)| {
-            PlotView { plot_id, slot, planting: active.remove(&plot_id) }
+        let plots = sqlx::query_as::<_, (i64,i32,Option<i64>)>(
+            "SELECT p.id,p.slot,l.ends_at FROM dao.plots p LEFT JOIN dao.land_leases l ON l.id=p.lease_id
+             WHERE p.character_id=$1 AND (p.lease_id IS NULL OR (l.released_at IS NULL AND l.ends_at>$2)) ORDER BY p.slot"
+        ).bind(id).bind(now).fetch_all(&mut *tx).await?.into_iter().map(|(plot_id,slot,lease_ends_at)| {
+            PlotView { plot_id, slot, lease_ends_at, planting: active.remove(&plot_id) }
         }).collect();
         let stock = sqlx::query_as::<_, (String,i64)>(
             "SELECT item_code,sum(quantity-reserved_units) FROM dao.inventory_batches
@@ -160,10 +163,11 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
             }
             return Ok(receipt);
         }
-        let owns: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM dao.plots WHERE id=$1 AND character_id=$2)"
-        ).bind(cmd.plot_id).bind(id).fetch_one(&mut **tx).await?;
-        if !owns { return Err(StorageError::PlotMissing); }
+        let (lease_ends,released)=sqlx::query_as::<_,(Option<i64>,Option<i64>)>(
+            "SELECT l.ends_at,l.released_at FROM dao.plots p LEFT JOIN dao.land_leases l ON l.id=p.lease_id
+             WHERE p.id=$1 AND p.character_id=$2"
+        ).bind(cmd.plot_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(StorageError::PlotMissing)?;
+        if released.is_some()||lease_ends.is_some_and(|end|at>=end){return Err(StorageError::LeaseExpired);}
 
         // Database clock sampled only after acquiring the character lock.
         let now = at;
@@ -178,6 +182,7 @@ pub(super) async fn farm_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&FarmCommand,a
                 let tier=super::titles::active_tier(tx,id,"farmer").await?;
                 let yield_units=dao_engine::titles::farmer_yield(base_yield,tier);
                 let schedule = Planting::new(spec, now).ok_or(StorageError::InvalidCommand)?;
+                if !dao_engine::land::can_plant(schedule.mature_at(),lease_ends){return Err(StorageError::LeaseExpired);}
                 spend_labor(tx, id, now, ACTION_LABOR).await?;
                 let used = inventory::consume(tx, id, spec.seed_code, 1,
                     Journal { kind: "plant_seed", reference: &cmd.request_id, at: now })

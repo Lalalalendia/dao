@@ -81,7 +81,7 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
            .bind(old).bind(1_000_000+n).bind(at).execute(&pool).await.unwrap();
     }
 
-    // Real new storage migrator must apply 0004 through 0012, preserving old rows.
+    // Real new storage migrator must apply 0004 through 0013, preserving old rows.
     let store=Storage::connect(&url).await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let who=Subject::verified_external("upgrade","player").unwrap();
@@ -127,6 +127,9 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     assert_eq!(titles.score,21);
     assert!(restarted.sects().await.unwrap().is_empty());
     assert!(restarted.sect_rank().await.unwrap().is_empty());
+    let land=restarted.land(&who).await.unwrap();
+    assert_eq!((land.starter_plots,land.active_plots),(4,4));
+    assert!(land.leases.is_empty());
     assert!(restarted.sect(&who).await.unwrap().home.is_none());
     let final_view=restarted.inventory(&who,0).await.unwrap();
     assert_eq!(final_view.stock.iter().find(|s|s.item_code=="rice_seed").unwrap().usable_units,9);
@@ -135,7 +138,7 @@ async fn upgrade_old_world_and_inventory_without_duplicate_grants() {
     assert_eq!(history.movements.len(),5);
     let versions:Vec<i64>=sqlx::query_scalar("SELECT version FROM public._sqlx_migrations WHERE success ORDER BY version")
         .fetch_all(&pool).await.unwrap();
-    assert_eq!(versions,vec![1,2,3,4,5,6,7,8,9,10,11,12]);
+    assert_eq!(versions,vec![1,2,3,4,5,6,7,8,9,10,11,12,13]);
     let bad:i64=sqlx::query_scalar(
         "WITH m AS (SELECT batch_id,sum(delta) AS q FROM dao.inventory_movements GROUP BY batch_id)
          SELECT count(*) FROM m FULL JOIN dao.inventory_batches b ON b.id=m.batch_id

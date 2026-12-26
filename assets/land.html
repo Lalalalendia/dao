@@ -1,0 +1,27 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DAO — Земля</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:20px}a{color:#d5e5ad}h1{font-size:clamp(28px,5vw,40px)}section,article{background:#23352b;border:1px solid #495a4d;border-radius:12px;padding:16px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.grid article{margin:0}button,input{font:inherit;padding:8px 12px;border:1px solid #6b826b;border-radius:7px;max-width:100%}input{background:#192a21;color:white}button{background:#d4dfab;color:#1b2a1e;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.muted{color:#b6c3b4;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}</style></head>
+<body><main><nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Грядки</a> · <a href="/storage">Склад</a></nav><h1>Земельные владения</h1>
+<p>Четыре стартовые грядки защищены бессрочно. Аренда даёт дополнительные грядки, но не увеличивает суточный труд. При окончании срока несобранный урожай утрачивается, история сохраняется.</p>
+<section><div class="row"><input id="token" type="password" aria-label="Локальный токен" placeholder="Локальный токен" autocomplete="off"><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен.</p><p id="summary"></p></section>
+<div class="grid"><article><h2>Расширение</h2><p>4 грядки на 14 суток. 1,40 камня за срок, 2 древесины, 1 руда, 1 инструмент и 2 труда при первом освоении.</p><p class="muted" id="expansion"></p><button id="rent" disabled>Арендовать</button></article><article><h2>Аварийный резерв</h2><p>1 грядка на 7 суток во время серьёзного активного бедствия. Бесплатно, 1 труд; один раз за событие. Бедствия действуют и на эту землю.</p><p class="muted" id="emergency"></p><button id="reserve" disabled>Получить временную землю</button></article></div>
+<section><h2>Аренда и история</h2><p class="muted">Продление обычной аренды доступно в последние двое суток: ещё 14 дней за 1,40 камня, без повторного освоения. Досрочный возврат только после сбора или очистки всех посевов; без возврата платы.</p><div id="leases" class="grid"></div></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
+const date=n=>new Date(n*1000).toLocaleString("ru-RU");
+let token="",v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/land",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
+function render(){const block=busy||!v||!!pending;$("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
+ $("rent").disabled=block||!v?.can_rent;$("reserve").disabled=block||!v?.can_emergency;
+ $("summary").textContent=v?v.region+" · постоянных грядок "+v.starter_plots+" · доступно всего "+v.active_plots:"";
+ $("expansion").textContent=v?"Свободно участков региона: "+v.free_expansion:"";$("emergency").textContent=v?"Свободно участков региона: "+v.free_emergency+(v.can_emergency?" · доступно":" · сейчас нет права получить"):"";
+ $("leases").replaceChildren(...(v?.leases||[]).map(l=>{const a=node("article");a.append(node("strong",(l.kind==="expansion"?"Расширение":"Аварийная земля")+" · "+l.x+", "+l.y),node("p",l.plots+" грядок · "+(l.active?"до "+date(l.ends_at):l.release_reason==="returned"?"Возвращён":"Срок истёк")),node("p","Утрачено посевов: "+l.lost_plantings));if(l.active){a.append(button("Продлить",()=>send({kind:"renew",lease_id:l.lease_id}),block||!l.can_renew),button("Вернуть",()=>{if(confirm("Вернуть пустой участок без возмещения платы?"))send({kind:"return",lease_id:l.lease_id});},block||!l.can_return));}return a;}));
+}
+async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){$("status").textContent=e.message;}finally{busy=false;render();}}
+$("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="";if(t&&t!==token){token=t;pending=null;v=null;}if(!token)throw Error("Введите токен.");v=await api();$("status").textContent="Данные обновлены.";});
+function execute(){return task(async()=>{if(!pending)return;try{await api(pending);pending=null;v=await api();$("status").textContent="Операция выполнена.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{v=await api();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
+function send(action){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),action};execute();}
+$("rent").onclick=()=>{if(confirm("Арендовать землю на 14 суток с расходом платы и материалов?"))send({kind:"rent"});};$("reserve").onclick=()=>send({kind:"emergency"});$("retry").onclick=execute;render();
+</script></body></html>

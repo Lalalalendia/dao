@@ -14,7 +14,8 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-CULT-01 | Recipes, six stages, voluntary accelerated growth, professions | Resource sinks, side skills 60% candidate, measured progression |
 | DAO-DISASTER-01 | Warnings, combinations, recovery, limited reserves | Crisis replays, no catastrophic loss of starter plots |
 | DAO-TITLE-01 | Hidden titles, three active slots, global leaderboard | No duplicate award or money-transfer ranking points |
-| DAO-SECT-01 | Shared treasury, rotating stocks, paid tasks, land lease/transfer | Accounting, access rules, no mandatory work |
+| DAO-SECT-01A/B | Shared treasury, rotating stocks, paid tasks, collective wards and repairs | Accounting, access rules, no mandatory work |
+| DAO-LAND-01 | Individual prepaid and emergency leases, renewal, expiry and plot reclamation | Finite parcels, starter protection, historical receipts, no double claim, rent reconciliation |
 | DAO-PLAYTEST-01 | Browser UX, manual human playtest, simulation parity | Real user feedback, 1/10/100/1000 agent runs, profiling |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
