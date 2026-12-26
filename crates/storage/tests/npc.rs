@@ -194,38 +194,28 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.npc_turns").fetch_one(&pool).await.unwrap();
     assert_eq!(count,28);
     if policy.procurement(){
-    let bad_procurement:i64=sqlx::query_scalar(
-       "SELECT count(*) FROM dao.market_orders o JOIN dao.npc_agents n ON n.character_id=o.owner_id
-        WHERE o.side='buy' AND (
-          (o.item_code IN ('ore','wood') AND n.role<>'artificer')
-          OR (o.item_code='tool' AND n.role='artificer')
-          OR (o.item_code='pill' AND n.role='alchemist')
-          OR (o.item_code='bamboo')
-          OR (o.item_code='herb' AND n.role<>'alchemist')
-        )"
-    ).fetch_one(&pool).await.unwrap();
-    assert_eq!(bad_procurement,0,"no speculative raw material or own-output purchases");
-    let mistimed:i64=sqlx::query_scalar(
-       "SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands k ON k.order_id=o.id AND k.owner_id=o.owner_id
-        JOIN dao.npc_agents n ON n.character_id=o.owner_id
-        WHERE o.side='buy' AND k.action='buy' AND o.item_code IN ('pill','tool')
-         AND CASE WHEN k.request_id ~ '^npc-[0-9]+-[0-9]+-[0-9]+"
-    ).fetch_one(&pool).await.unwrap();
-    assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
+        let bad_procurement:i64=sqlx::query_scalar(
+           "SELECT count(*) FROM dao.market_orders o JOIN dao.npc_agents n ON n.character_id=o.owner_id
+            WHERE o.side='buy' AND (
+              (o.item_code IN ('ore','wood') AND n.role<>'artificer')
+              OR (o.item_code='tool' AND n.role='artificer')
+              OR (o.item_code='pill' AND n.role='alchemist')
+              OR (o.item_code='bamboo')
+              OR (o.item_code='herb' AND n.role<>'alchemist')
+            )"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(bad_procurement,0,"no speculative raw material or own-output purchases");
+        let mistimed:i64=sqlx::query_scalar(
+           "SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands k ON k.order_id=o.id AND k.owner_id=o.owner_id
+            JOIN dao.npc_agents n ON n.character_id=o.owner_id
+            WHERE o.side='buy' AND k.action='buy' AND o.item_code IN ('pill','tool')
+             AND CASE WHEN k.request_id ~ '^npc-[0-9]+-[0-9]+-[0-9]+$'
+               THEN mod(split_part(k.request_id,'-',3)::bigint,
+                 CASE WHEN o.item_code='pill' THEN 4 ELSE 8 END)<>1
+               ELSE true END"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
     }
-    let bad:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades WHERE buyer_id=seller_id")
-        .fetch_one(&pool).await.unwrap();
-    assert_eq!(bad,0);
-    assert!(sqlx::query("UPDATE dao.npc_turns SET ate=false WHERE slot=0 AND turn_number=1")
-        .execute(&pool).await.is_err());
-    println!("NPC second wave: {harvests} harvests, 28 committed turns; cash, stock, escrow, deposits and turn ledger reconcile");
-}
-
-           THEN mod(split_part(k.request_id,'-',3)::bigint,
-             CASE WHEN o.item_code='pill' THEN 4 ELSE 8 END)<>1
-           ELSE true END"
-    ).fetch_one(&pool).await.unwrap();
-    assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
     let bad:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades WHERE buyer_id=seller_id")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(bad,0);
