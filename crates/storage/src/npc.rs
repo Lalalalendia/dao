@@ -102,8 +102,8 @@ async fn eat(tx:&mut Tx<'_>,t:&mut Turn)->Result<bool,StorageError>{
         }
     }
     // Genuine final consumption. Missing optional goods do not create debt.
-    for (code,period) in [("pill",4),("tool",8)]{
-        if t.number%period==0&&quantity(&s,code)>0{
+    for code in ["pill","tool"]{
+        if npc::optional_period(code).is_some_and(|period|t.number%period==0)&&quantity(&s,code)>0{
             let key=t.key();
             inventory::consume(tx,t.id,code,1,Journal{kind:"npc_consumption",reference:&key,at:t.at}).await?;
         }
@@ -119,7 +119,7 @@ async fn profession(tx:&mut Tx<'_>,t:&mut Turn,p:Profile,deposit:&mut i32)->Resu
     }
     let stock=stocks(tx,t.id,t.at,false).await?;
     let pipeline=stocks(tx,t.id,t.at,true).await?;
-    let goal=npc::target(p,r.output)+demand(tx,t,r.output).await?.clamp(0,4);
+    let goal=npc::profession_goal(p,r.output,demand(tx,t,r.output).await?);
     if quantity(&pipeline,r.output)>=goal||labor(tx,t).await?<r.labor||
         (r.extraction&&*deposit<r.units)||
         r.inputs.iter().any(|(code,n)|quantity(&stock,code)<i64::from(*n)){
@@ -132,7 +132,7 @@ async fn profession(tx:&mut Tx<'_>,t:&mut Turn,p:Profile,deposit:&mut i32)->Resu
     if r.extraction{*deposit-=r.units;}
     Ok(r.units)
 }
-async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32,i32),StorageError>{
+async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile,deposit:&mut i32)->Result<(i32,i32,i32,i32),StorageError>{
     let rows=sqlx::query_as::<_,(i64,Option<i64>,Option<i64>,Option<i64>)>(
         "SELECT l.id,p.id,p.mature_at,p.expires_at FROM dao.plots l
          LEFT JOIN dao.plantings p ON p.plot_id=l.id AND p.status='active'
@@ -153,6 +153,12 @@ async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32,i
             if inventory_action(tx,t,InventoryAction::MakeSeeds{crop:spec.code.into(),runs:1}).await?{seed_runs+=1;}
         }
     }
+    // Harvest and seed recovery stay first. With a usable food buffer,
+    // execute specialist production before planting more surplus crops.
+    // In a food shortage, defer specialist work until after planting.
+    let food=stocks(tx,t.id,t.at,false).await?;
+    let prioritize_recipe=quantity(&food,"rice")+quantity(&food,"wheat")>=3;
+    let mut produced=if prioritize_recipe{profession(tx,t,p,deposit).await?}else{0};
     let mut planted=0;
     let limit=if p.role=="farmer"{2}else{1};
     let empty=sqlx::query_scalar::<_,i64>(
@@ -181,20 +187,20 @@ async fn cultivate_farm(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32,i
             if farm_action(tx,t,plot,FarmAction::Plant{crop:code.into()}).await?{planted+=1;}
         }else{break;}
     }
-    Ok((harvested,planted,seed_runs))
+    if !prioritize_recipe{produced=profession(tx,t,p,deposit).await?;}
+    Ok((harvested,planted,seed_runs,produced))
 }
 async fn trade(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32),StorageError>{
     let mut sold=0;
     let mut bought=0;
-    // Sell only surplus. Choose an oldest usable lot and retain personal buffer.
+    // Sell only usable surplus. Rank by executable opposing volume at
+    // the unchanged quote, then specialist output, then surplus size.
     let mut candidates=Vec::new();
     let s=stocks(tx,t.id,t.at,false).await?;
+    let output=npc::recipe(p.role).map(|r|r.output);
     for code in ITEMS{
         let surplus=quantity(&s,code)-npc::target(p,code);
-        if surplus>0{candidates.push((code,surplus));}
-    }
-    candidates.sort_by_key(|(code,n)|(std::cmp::Reverse(*n),*code));
-    for (code,surplus) in candidates.into_iter().take(npc::MAX_SELLS){
+        if surplus<=0{continue;}
         let lot=sqlx::query_as::<_,(i64,i32)>(
             "SELECT id,quantity-reserved_units FROM dao.inventory_batches
              WHERE character_id=$1 AND item_code=$2 AND available_at IS NULL AND quantity>reserved_units
@@ -204,8 +210,14 @@ async fn trade(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32),StorageEr
         if let Some((batch_id,free))=lot{
             let n=i64::from(free).min(surplus).min(10) as i32;
             let price=(reference(tx,t,code).await?*9/10).max(1);
-            if order_action(tx,t,MarketAction::Sell{batch_id,quantity:n,limit_minor:price}).await?{sold+=1;}
+            let crossing=market::crossing_bid_units(tx,t.id,p.region,code,batch_id,price,t.at).await?;
+            candidates.push((code,surplus,batch_id,n,price,crossing.min(i64::from(n))));
         }
+    }
+    candidates.sort_by_key(|(code,surplus,_,_,_,crossing)|(
+        std::cmp::Reverse(*crossing),std::cmp::Reverse(output==Some(*code)),std::cmp::Reverse(*surplus),*code));
+    for (_,_,batch_id,n,price,_) in candidates.into_iter().take(npc::MAX_SELLS){
+        if order_action(tx,t,MarketAction::Sell{batch_id,quantity:n,limit_minor:price}).await?{sold+=1;}
     }
     // Staples, primary seeds and actual recipe inputs come first.
     let primary=dao_engine::farm::crop(p.primary).ok_or(StorageError::NpcInvariant)?;
@@ -216,17 +228,19 @@ async fn trade(tx:&mut Tx<'_>,t:&mut Turn,p:Profile)->Result<(i32,i32),StorageEr
     for code in priority{
         if bought>=npc::MAX_BUYS as i32{break;}
         if !visited.insert(code){continue;}
+        let goal=npc::purchase_target(p,code,t.number);
+        if goal<=0{continue;}
         // Don't buy the same good we are actively offering.
         let selling:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dao.market_orders WHERE owner_id=$1 AND item_code=$2 AND side='sell' AND status='open')")
             .bind(t.id).bind(code).fetch_one(&mut **tx).await?;
         if selling{continue;}
         let s=stocks(tx,t.id,t.at,true).await?;
-        let need=npc::target(p,code)-quantity(&s,code);
+        let need=goal-quantity(&s,code);
+        if need<=0{continue;}
         let balance:i64=sqlx::query_scalar("SELECT balance_minor FROM dao.wallets WHERE character_id=$1")
             .bind(t.id).fetch_one(&mut **tx).await?;
         let price=reference(tx,t,code).await?*11/10+20;
-        let food=code=="rice"||code=="wheat";
-        let n=npc::buy_quantity(need,balance,price,food,quantity(&s,"rice")+quantity(&s,"wheat"));
+        let n=npc::purchase_quantity(code,need,balance,price,quantity(&s,"rice")+quantity(&s,"wheat"));
         if n>0&&order_action(tx,t,MarketAction::Buy{item_code:code.into(),quantity:n,limit_minor:price}).await?{bought+=1;}
     }
     Ok((bought,sold))
@@ -280,8 +294,7 @@ impl Storage{
         for order_id in open{order_action(&mut tx,&mut t,MarketAction::Cancel{order_id}).await?;}
         inventory_action(&mut tx,&mut t,InventoryAction::DiscardExpired).await?;
         let ate=eat(&mut tx,&mut t).await?;
-        let (harvested,planted,seed_runs)=cultivate_farm(&mut tx,&mut t,profile).await?;
-        let produced=profession(&mut tx,&mut t,profile,&mut agent.resource_remaining).await?;
+        let (harvested,planted,seed_runs,produced)=cultivate_farm(&mut tx,&mut t,profile,&mut agent.resource_remaining).await?;
         let (buy_orders,sell_orders)=trade(&mut tx,&mut t,profile).await?;
         sqlx::query("INSERT INTO dao.npc_turns(slot,turn_number,occurred_at,ate,harvested,planted,seed_runs,produced,buy_orders,sell_orders)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
