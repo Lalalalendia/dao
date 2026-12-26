@@ -1,0 +1,61 @@
+name: DAO Fiscal Pilot
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/playtest-fiscal.yml'
+      - 'crates/storage/tests/playtest.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-fiscal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {players: 1, days: 7, fiscal: reduced_leak}
+          - {players: 1, days: 365, fiscal: baseline}
+          - {players: 1, days: 365, fiscal: freight}
+          - {players: 1, days: 365, fiscal: reduced_leak}
+          - {players: 10, days: 365, fiscal: baseline}
+          - {players: 10, days: 365, fiscal: freight}
+          - {players: 10, days: 365, fiscal: reduced_leak}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_playtest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_playtest_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_PLAYTEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_playtest_test
+      DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
+      DAO_PLAYTEST_DAYS: ${{ matrix.days }}
+      DAO_PLAYTEST_DISASTERS: "1"
+      DAO_PLAYTEST_POLICY: baseline
+      DAO_PLAYTEST_FISCAL: ${{ matrix.fiscal }}
+      DAO_PLAYTEST_REPORT: target/playtest-fiscal-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.fiscal }}.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Fiscal circulation pilot
+        run: cargo test -p dao-storage --test playtest -- --ignored --nocapture
+      - name: Preserve daily measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fiscal-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.fiscal }}
+          path: target/playtest-*.csv
+          if-no-files-found: warn
