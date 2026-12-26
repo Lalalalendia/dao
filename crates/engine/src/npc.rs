@@ -56,15 +56,42 @@ pub fn target(p:Profile,item:&str)->i64{
         "bamboo"=>2,
         "rice_seed"|"wheat_seed"=>2,
         "herb_seed"|"bamboo_seed"=>1,
-        // Ore and wood are recipe inputs for artificers, not staple goods.
-        // Extractors and other professions can sell all unused raw material.
-        "ore"=>if p.role=="artificer"{4}else{0},
-        "wood"=>if p.role=="artificer"{3}else{0},
+        "ore"=>if p.role=="artificer"{4}else{1},
+        "wood"=>if p.role=="artificer"{3}else{1},
         "pill"|"tool"=>1,
         _=>0,
     };
     if item==p.primary{base.max(8)}else if item.strip_suffix("_seed")==Some(p.primary){base.max(4)}else{base}
 }
+/// The original production policy remains the default. Alternative
+/// policies are selected only by the feature-gated disposable test runner.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Policy{Baseline,Offers,Production,Procurement,Supply,Combined}
+impl Policy{
+    pub fn parse(name:&str)->Option<Self>{Some(match name{
+        "baseline"=>Self::Baseline,"offers"=>Self::Offers,"production"=>Self::Production,
+        "procurement"=>Self::Procurement,"supply"=>Self::Supply,"combined"=>Self::Combined,
+        _=>return None,
+    })}
+    pub fn offers(self)->bool{matches!(self,Self::Offers|Self::Supply|Self::Combined)}
+    pub fn production(self)->bool{matches!(self,Self::Production|Self::Supply|Self::Combined)}
+    pub fn procurement(self)->bool{matches!(self,Self::Procurement|Self::Combined)}
+    pub fn stock_target(self,p:Profile,item:&str)->i64{
+        if self.procurement()&&matches!(item,"ore"|"wood")&&p.role!="artificer"{0}
+        else{target(p,item)}
+    }
+    pub fn purchase_target(self,p:Profile,item:&str,turn:i64)->i64{
+        if self.procurement(){purchase_target(p,item,turn)}else{target(p,item)}
+    }
+    pub fn profession_goal(self,p:Profile,item:&str,demand:i64)->i64{
+        self.stock_target(p,item)+if self.production(){demand.clamp(2,4)}else{demand.clamp(0,4)}
+    }
+    pub fn purchase_quantity(self,item:&str,need:i64,cash:i64,price:i64,food_stock:i64)->i32{
+        if self.procurement(){purchase_quantity(item,need,cash,price,food_stock)}
+        else{buy_quantity(need,cash,price,matches!(item,"rice"|"wheat"),food_stock)}
+    }
+}
+
 /// Optional consumption schedule, also used to bound procurement frequency.
 pub fn optional_period(item:&str)->Option<i64>{
     match item{"pill"=>Some(4),"tool"=>Some(8),_=>None}
@@ -81,7 +108,7 @@ pub fn purchase_target(p:Profile,item:&str,turn:i64)->i64{
     let input=recipe(p.role).is_some_and(|r|r.inputs.iter().any(|(code,_)|*code==item));
     if input||matches!(item,"rice"|"wheat"|"rice_seed"|"wheat_seed")||
         item.strip_suffix("_seed")==Some(p.primary){
-        target(p,item)
+        Policy::Procurement.stock_target(p,item)
     }else{0}
 }
 /// Optional goods may use at most one fifth of the current available
@@ -94,12 +121,6 @@ pub fn purchase_quantity(item:&str,need:i64,cash:i64,price:i64,food_stock:i64)->
         n.min(1).min(((cash.max(0)/5)/price).min(1) as i32)
     }else{n}
 }
-/// A small visible sale buffer for specialists, plus bounded actual demand.
-/// No production rate, extraction reserve or daily labor is increased.
-pub fn profession_goal(p:Profile,item:&str,open_demand:i64)->i64{
-    target(p,item)+open_demand.clamp(2,4)
-}
-
 pub fn base_price(item:&str)->i64{
     match item{
         "rice"=>100,"wheat"|"herb"|"wood"=>200,"bamboo"|"ore"=>300,
@@ -144,8 +165,16 @@ mod tests{
         let alchemist=PROFILES[1];
         let miner=PROFILES[5];
         let artificer=PROFILES[11];
-        assert_eq!(target(farmer,"ore"),0);
-        assert_eq!(target(artificer,"ore"),4);
+        assert_eq!(target(farmer,"ore"),1);
+        assert_eq!(Policy::Procurement.stock_target(farmer,"ore"),0);
+        assert_eq!(Policy::Procurement.stock_target(artificer,"ore"),4);
+        assert_eq!(Policy::Baseline.purchase_target(farmer,"ore",2),1);
+        assert_eq!(Policy::Offers.purchase_target(farmer,"ore",2),1);
+        assert_eq!(Policy::Production.purchase_target(farmer,"tool",2),1);
+        assert_eq!(Policy::Supply.purchase_target(farmer,"tool",2),1);
+        assert!(Policy::Supply.offers()&&Policy::Supply.production()&&!Policy::Supply.procurement());
+        assert_eq!(Policy::parse("combined"),Some(Policy::Combined));
+        assert_eq!(Policy::parse("bad"),None);
         assert_eq!(purchase_target(farmer,"ore",1),0);
         assert_eq!(purchase_target(farmer,"wood",1),0);
         assert_eq!(purchase_target(miner,"ore",1),0);
@@ -166,9 +195,11 @@ mod tests{
         assert_eq!(purchase_quantity("pill",1,10000,500,2),0);
         assert_eq!(purchase_quantity("pill",1,10000,0,3),0);
         assert_eq!(purchase_quantity("rice",20,1000,100,0),2);
-        assert_eq!(profession_goal(miner,"ore",0),2);
-        assert_eq!(profession_goal(miner,"ore",99999),4);
-        assert_eq!(profession_goal(artificer,"tool",0),3);
+        assert_eq!(Policy::Combined.profession_goal(miner,"ore",0),2);
+        assert_eq!(Policy::Combined.profession_goal(miner,"ore",99999),4);
+        assert_eq!(Policy::Combined.profession_goal(artificer,"tool",0),3);
+        assert_eq!(Policy::Baseline.profession_goal(miner,"ore",0),1);
+        assert_eq!(Policy::Production.profession_goal(miner,"ore",0),3);
     }
     #[test]
     fn budget_and_bounded_demand(){

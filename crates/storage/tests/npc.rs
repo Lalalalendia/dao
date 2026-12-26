@@ -1,5 +1,5 @@
 use dao_contracts::{market::{MarketAction,MarketCommand},Subject};
-use dao_engine::npc::{PROFILES,INITIAL_DEPOSIT,INTERVAL};
+use dao_engine::npc::{Policy,PROFILES,INITIAL_DEPOSIT,INTERVAL};
 use dao_storage::Storage;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -61,15 +61,22 @@ async fn all_due(pool:&PgPool){
         next_due=floor(extract(epoch FROM clock_timestamp()))::bigint-1")
         .execute(pool).await.unwrap();
 }
-async fn wave(s:&Storage)->usize{
+async fn step(s:&Storage,policy:Policy)->bool{
+    if policy==Policy::Baseline{return s.npc_step().await.unwrap();}
+    #[cfg(feature="npc-experiment")]
+    {return s.npc_step_experimental(policy).await.unwrap();}
+    #[cfg(not(feature="npc-experiment"))]
+    panic!("experiment feature required");
+}
+async fn wave(s:&Storage,policy:Policy)->usize{
     let mut tasks=Vec::new();
     for _ in 0..8{
         let clone=s.clone();
-        tasks.push(tokio::spawn(async move{clone.npc_step().await.unwrap()}));
+        tasks.push(tokio::spawn(async move{step(&clone,policy).await}));
     }
     let mut done=0;
     for t in tasks{if t.await.unwrap(){done+=1;}}
-    while s.npc_step().await.unwrap(){done+=1;}
+    while step(s,policy).await{done+=1;}
     done
 }
 async fn player_bid(s:&Storage,a:&Subject,key:&str,item:&str,n:i32,price:i64){
@@ -85,6 +92,7 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     let pool=PgPool::connect(&url).await.unwrap();
     let db:String=sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap();
     assert_eq!(db,"dao_npc_test");
+    let policy=Policy::parse(&std::env::var("DAO_NPC_TEST_POLICY").unwrap_or("baseline".into())).unwrap();
     let store=Storage::connect(&url).await.unwrap();
     assert!(store.npcs().await.unwrap().is_empty());
     assert!(Subject::verified_external("npc","0").is_none());
@@ -122,7 +130,7 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     player_bid(&store,&player,"npc-test-buy-pill-0001","pill",1,1200).await;
     player_bid(&store,&player,"npc-test-buy-tool-0001","tool",1,1400).await;
     all_due(&pool).await;
-    assert_eq!(wave(&store).await,14);
+    assert_eq!(wave(&store,policy).await,14);
     assert!(!store.npc_step().await.unwrap());
     let first=store.npcs().await.unwrap();
     assert!(first.iter().all(|n|n.turns==1&&n.last_turn_at.is_some_and(|t|n.next_due-t==INTERVAL)));
@@ -140,11 +148,12 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     assert!(trades>0,"player bids must interact with actual NPC offers");
     // A real high bid for a crafted good must be considered ahead of
     // unrelated crop surplus. This also covers role output buffers.
-    for item in ["tool","pill"]{
+    if policy==Policy::Combined{for item in ["tool","pill"]{
         let filled:i64=sqlx::query_scalar("SELECT COALESCE(sum(quantity),0)::bigint FROM dao.market_trades
             WHERE buyer_id=$1 AND item_code=$2")
             .bind(human.character_id).bind(item).fetch_one(&pool).await.unwrap();
         assert_eq!(filled,1,"specialist must offer its fresh output when a crossing buyer exists: {item}");
+    }
     }
     let npc_to_npc:i64=sqlx::query_scalar(
         "SELECT count(*) FROM dao.market_trades t JOIN dao.characters a ON a.id=t.buyer_id
@@ -165,7 +174,7 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     all_due(&pool).await;
     let restarted=Storage::connect(&url).await.unwrap();
     assert_eq!(restarted.bootstrap_npcs().await.unwrap(),0);
-    assert_eq!(wave(&restarted).await,14);
+    assert_eq!(wave(&restarted,policy).await,14);
     assert!(restarted.npcs().await.unwrap().iter().all(|n|n.turns==2));
     let harvests:i64=sqlx::query_scalar(
         "SELECT count(*) FROM dao.farm_commands f JOIN dao.characters c ON c.id=f.character_id WHERE c.is_npc AND f.kind='harvest'"
@@ -184,6 +193,7 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     assert_eq!(reserve,9_850_000);
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM dao.npc_turns").fetch_one(&pool).await.unwrap();
     assert_eq!(count,28);
+    if policy.procurement(){
     let bad_procurement:i64=sqlx::query_scalar(
        "SELECT count(*) FROM dao.market_orders o JOIN dao.npc_agents n ON n.character_id=o.owner_id
         WHERE o.side='buy' AND (
@@ -196,11 +206,24 @@ async fn npc_bootstrap_turns_shared_market_and_accounting(){
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(bad_procurement,0,"no speculative raw material or own-output purchases");
     let mistimed:i64=sqlx::query_scalar(
-       "SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands k ON k.order_id=o.id
+       "SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands k ON k.order_id=o.id AND k.owner_id=o.owner_id
         JOIN dao.npc_agents n ON n.character_id=o.owner_id
         WHERE o.side='buy' AND k.action='buy' AND o.item_code IN ('pill','tool')
-         AND mod(split_part(k.request_id,'-',3)::bigint,
-           CASE WHEN o.item_code='pill' THEN 4 ELSE 8 END)<>1"
+         AND CASE WHEN k.request_id ~ '^npc-[0-9]+-[0-9]+-[0-9]+"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
+    }
+    let bad:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades WHERE buyer_id=seller_id")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(bad,0);
+    assert!(sqlx::query("UPDATE dao.npc_turns SET ate=false WHERE slot=0 AND turn_number=1")
+        .execute(&pool).await.is_err());
+    println!("NPC second wave: {harvests} harvests, 28 committed turns; cash, stock, escrow, deposits and turn ledger reconcile");
+}
+
+           THEN mod(split_part(k.request_id,'-',3)::bigint,
+             CASE WHEN o.item_code='pill' THEN 4 ELSE 8 END)<>1
+           ELSE true END"
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(mistimed,0,"optional orders obey real consumption intervals");
     let bad:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades WHERE buyer_id=seller_id")

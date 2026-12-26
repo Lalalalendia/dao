@@ -20,12 +20,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {players: 1, days: 7, fiscal: baseline, policy: baseline}
-          - {players: 1, days: 365, fiscal: baseline, policy: baseline}
-          - {players: 1, days: 365, fiscal: reduced_leak, policy: baseline}
-          - {players: 10, days: 365, fiscal: baseline, policy: baseline}
-          - {players: 10, days: 365, fiscal: reduced_leak, policy: baseline}
-          - {players: 1000, days: 28, fiscal: baseline, policy: demand}
+          - {players: 1, days: 7, npc: combined}
+          - {players: 1, days: 365, npc: baseline}
+          - {players: 1, days: 365, npc: offers}
+          - {players: 1, days: 365, npc: production}
+          - {players: 1, days: 365, npc: procurement}
+          - {players: 1, days: 365, npc: supply}
+          - {players: 10, days: 365, npc: baseline}
+          - {players: 10, days: 365, npc: procurement}
+          - {players: 10, days: 365, npc: supply}
     services:
       postgres:
         image: postgres:16
@@ -45,18 +48,19 @@ jobs:
       DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
       DAO_PLAYTEST_DAYS: ${{ matrix.days }}
       DAO_PLAYTEST_DISASTERS: "1"
-      DAO_PLAYTEST_POLICY: ${{ matrix.policy }}
-      DAO_PLAYTEST_FISCAL: ${{ matrix.fiscal }}
-      DAO_PLAYTEST_REPORT: target/playtest-npc-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.fiscal }}-${{ matrix.policy }}.csv
+      DAO_PLAYTEST_POLICY: baseline
+      DAO_PLAYTEST_FISCAL: baseline
+      DAO_PLAYTEST_NPC_POLICY: ${{ matrix.npc }}
+      DAO_PLAYTEST_REPORT: target/playtest-npc-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.npc }}.csv
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - name: Specialized NPC policy
-        run: cargo test -p dao-storage --test playtest -- --ignored --nocapture
+        run: cargo test -p dao-storage --features npc-experiment --test playtest -- --ignored --nocapture
       - name: Preserve daily measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: npc-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.fiscal }}-${{ matrix.policy }}
+          name: npc-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.npc }}
           path: target/playtest-*.csv
           if-no-files-found: warn
