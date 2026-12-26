@@ -466,7 +466,11 @@ async fn real_economy_playtest(){
     let demand_aware=policy=="demand";
     let fiscal_name=std::env::var("DAO_PLAYTEST_FISCAL").unwrap_or("baseline".into());
     let fiscal=Fiscal::parse(&fiscal_name);
-    println!("POLICY {policy} FISCAL {fiscal_name}");
+    let npc_name=std::env::var("DAO_PLAYTEST_NPC_POLICY").unwrap_or("baseline".into());
+    let npc_policy=dao_engine::npc::Policy::parse(&npc_name).expect("known NPC policy");
+    #[cfg(not(feature="npc-experiment"))]
+    assert_eq!(npc_policy,dao_engine::npc::Policy::Baseline,"experiment feature required");
+    println!("POLICY {policy} FISCAL {fiscal_name} NPC {npc_name}");
     assert!((1..=1000).contains(&requested)&&(1..=365).contains(&days));
     let p=PgPool::connect(&url).await.unwrap();
     let (db,fresh)=sqlx::query_as::<_,(String,bool)>("SELECT current_database(),to_regnamespace('dao') IS NULL AND to_regnamespace('playtest_fixture') IS NULL")
@@ -551,7 +555,17 @@ async fn real_economy_playtest(){
             settle(&s).await;
             fiscal_settle(&p,fiscal).await;
             let mut turns=0;
-            while s.npc_step().await.unwrap(){turns+=1;assert!(turns<=14);}
+            loop{
+                let done=if npc_policy==dao_engine::npc::Policy::Baseline{s.npc_step().await.unwrap()}
+                else{
+                    #[cfg(feature="npc-experiment")]
+                    {s.npc_step_experimental(npc_policy).await.unwrap()}
+                    #[cfg(not(feature="npc-experiment"))]
+                    {unreachable!()}
+                };
+                if !done{break;}
+                turns+=1;assert!(turns<=14);
+            }
             if phase==0||phase==2{
                 let offset=(day as usize*17+phase as usize*7)%players.len();
                 for base in (0..players.len()).step_by(CONCURRENCY){

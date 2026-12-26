@@ -142,6 +142,33 @@ async fn counterparty(tx:&mut Tx<'_>,o:&Order,at:i64)->Result<Option<Order>,Stor
         .bind(o.worldwide).bind(o.limit_minor).fetch_optional(&mut **tx).await?)
 }
 
+/// Estimate executable demand for a specific fresh lot and ask. Uses
+/// the same delivery basis, expiry and lane-capacity filters as matching.
+/// The caller holds the market lock. This is only an offer ranking signal:
+/// actual reservation and settlement still run through market_command_locked.
+pub(super) async fn crossing_bid_units(tx:&mut Tx<'_>,seller:i64,region:&str,item:&str,batch:i64,price:i64,at:i64)
+    ->Result<i64,StorageError>{
+    let units=sqlx::query_scalar(
+      "SELECT COALESCE(sum(LEAST(q.demand,q.capacity)),0)::bigint FROM (
+        SELECT o.region,sum(o.remaining)::bigint AS demand,
+          GREATEST(0,d.daily_capacity-COALESCE(u.used,0))::bigint AS capacity
+        FROM dao.market_orders o
+        JOIN dao.market_routes r ON r.from_region=$2 AND r.to_region=o.region
+        CROSS JOIN LATERAL dao.disaster_lane(r.from_region,r.to_region,$6) d
+        LEFT JOIN dao.route_usage u ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$7
+        JOIN dao.inventory_batches b ON b.id=$4 AND b.character_id=$1 AND b.item_code=$3
+        WHERE o.owner_id<>$1 AND o.item_code=$3 AND o.side='buy' AND o.status='open' AND o.expires_at>$6
+          AND (o.region=$2 OR o.worldwide) AND o.limit_minor-r.freight_unit_minor >= $5
+          AND b.available_at IS NULL AND b.quantity>b.reserved_units
+          AND (b.expires_at IS NULL OR b.expires_at>to_timestamp($6::bigint+d.travel_seconds))
+          AND COALESCE(u.used,0)<d.daily_capacity
+        GROUP BY o.region,d.daily_capacity,u.used
+      ) q"
+    ).bind(seller).bind(region).bind(item).bind(batch).bind(price).bind(at).bind(day_number(at))
+      .fetch_one(&mut **tx).await?;
+    Ok(units)
+}
+
 #[derive(sqlx::FromRow)]
 struct Lane {freight_unit_minor:i64,travel_seconds:i64,available:i32}
 

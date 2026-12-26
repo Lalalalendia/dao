@@ -11,3 +11,7 @@ sqlx.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+
+[features]
+# Disposable integration experiments only; the server always uses baseline.
+npc-experiment = []

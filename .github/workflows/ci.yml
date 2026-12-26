@@ -62,6 +62,14 @@ jobs:
       - name: Create isolated NPC world
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_npc_test'
       - run: cargo test -p dao-storage --test npc -- --ignored
+      - name: Recreate disposable NPC world for combined-policy regression
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'DROP DATABASE dao_npc_test'
+          docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_npc_test'
+      - name: Candidate NPC assertions (feature-gated)
+        env:
+          DAO_NPC_TEST_POLICY: combined
+        run: cargo test -p dao-storage --features npc-experiment --test npc -- --ignored
       - name: Create isolated disaster world
         run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_disaster_test'
       - run: cargo test -p dao-storage --test disaster -- --ignored
