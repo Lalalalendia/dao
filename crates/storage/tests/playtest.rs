@@ -606,6 +606,24 @@ async fn real_economy_playtest(){
     let restart=Storage::connect(&url).await.unwrap();
     assert_eq!(restart.bootstrap_npcs().await.unwrap(),0);
     assert_eq!(fiscal_settle(&p,fiscal).await,0,"restart must not replay payouts");
+    let (freight_pct,commission_pct)=fiscal.rates();
+    let wrong:i64=sqlx::query_scalar(
+      "SELECT count(*) FROM dao.market_trades t LEFT JOIN dao.shipments s ON s.trade_id=t.id
+       LEFT JOIN playtest_fixture.fiscal_rebates r ON r.trade_id=t.id
+       WHERE COALESCE(r.freight_return,0)<>CASE WHEN t.freight_minor=0 OR s.status='delivered'
+           THEN t.freight_minor*$1::bigint/100 ELSE 0 END
+       OR COALESCE(r.fee_return,0)<>CASE WHEN t.freight_minor=0 OR s.status='delivered'
+           THEN t.commission_minor*$2::bigint/100 ELSE 0 END"
+    ).bind(freight_pct).bind(commission_pct).fetch_one(&p).await.unwrap();
+    assert_eq!(wrong,0,"every eligible charge must return the exact candidate amount once");
+    let (count,freight,fee)=fiscal_metrics(&p).await;
+    if fiscal!=Fiscal::Baseline{
+        assert!(count>0&&freight>0,"pilot must exercise actual delivered freight");
+        if fiscal==Fiscal::ReducedLeak{assert!(fee>0);}
+    }
+    assert!(sqlx::query("UPDATE playtest_fixture.fiscal_rebates SET freight_return=freight_return+1
+        WHERE trade_id=(SELECT min(trade_id) FROM playtest_fixture.fiscal_rebates)")
+        .execute(&p).await.is_err()||count==0,"rebates must be immutable");
     audit(&p).await;
     println!("PLAYTEST COMPLETE requested={requested} days={days} accepted={} rejected={} report={report}",counts.accepted,counts.rejected);
 }
