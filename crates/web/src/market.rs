@@ -13,6 +13,12 @@ pub(super) async fn view(State(s):State<AppState>,headers:HeaderMap,Query(f):Que
         Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e),
     }
 }
+pub(super) async fn overview(State(s):State<AppState>,headers:HeaderMap)->Response{
+    if !authorized(&headers,&s.token){return StatusCode::UNAUTHORIZED.into_response();}
+    match s.store.market_overview(&Subject::local_demo()).await{
+        Ok(v)=>Json(v).into_response(),Err(e)=>storage_error(e),
+    }
+}
 pub(super) async fn trades(State(s):State<AppState>,headers:HeaderMap)->Response{
     if !authorized(&headers,&s.token){return StatusCode::UNAUTHORIZED.into_response();}
     match s.store.market_trades(&Subject::local_demo()).await{

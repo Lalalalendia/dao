@@ -121,9 +121,19 @@ async fn global_market_transport_capacity_and_restart(){
     let view=store.market(&b,"rice").await.unwrap();
     let quote=view.asks.iter().find(|o|o.order_id==ask.order_id).unwrap();
     assert_eq!((quote.effective_limit_minor,quote.freight_unit_minor,quote.travel_seconds),(210,10,21600));
+    let overview=store.market_overview(&b).await.unwrap();
+    assert_eq!(overview.items.len(),12);
+    let r=overview.items.iter().find(|x|x.item_code=="rice").unwrap();
+    assert_eq!((r.stock_units,r.bid_units,r.ask_units,r.best_ask_minor),(8,0,3,Some(210)));
+    let own=store.market_overview(&a).await.unwrap().items.into_iter().find(|x|x.item_code=="rice").unwrap();
+    assert_eq!((own.stock_units,own.ask_units,own.best_ask_minor),(5,0,None));
 
     let low=issue(&store,&b,buy("logistics-low-bid-0001","rice",3,209)).await;
     assert_eq!(low.filled_units,0);
+    let bid=store.market_overview(&a).await.unwrap().items.into_iter().find(|x|x.item_code=="rice").unwrap();
+    assert_eq!((bid.bid_units,bid.best_bid_minor),(3,Some(199)));
+    let own=store.market_overview(&b).await.unwrap().items.into_iter().find(|x|x.item_code=="rice").unwrap();
+    assert_eq!((own.bid_units,own.best_bid_minor),(0,None));
     issue(&store,&b,cancel("logistics-low-cancel-01",low.order_id)).await;
     let cmd=buy("logistics-rice-buy-0001","rice",3,250);
     let receipt=issue(&store,&b,cmd.clone()).await;
@@ -192,6 +202,9 @@ async fn global_market_transport_capacity_and_restart(){
     let used:i32=sqlx::query_scalar("SELECT used FROM dao.route_usage WHERE from_region='north' AND to_region='plains' AND day_number=$1")
         .bind(clock(&pool).await/86400).fetch_one(&pool).await.unwrap();
     assert_eq!(used,200);
+    let a_book=restart.market_overview(&a).await.unwrap().items.into_iter().find(|x|x.item_code=="rice").unwrap();
+    let b_book=restart.market_overview(&b).await.unwrap().items.into_iter().find(|x|x.item_code=="rice").unwrap();
+    assert_eq!((a_book.bid_units,a_book.best_bid_minor,b_book.ask_units,b_book.best_ask_minor),(0,None,0,None));
     issue(&restart,&b,cancel("logistics-cap-buy-cancel",demand.order_id)).await;
     issue(&restart,&a,cancel("logistics-cap-ask-cancel",big.order_id)).await;
     audit(&pool).await;
@@ -202,6 +215,8 @@ async fn global_market_transport_capacity_and_restart(){
     sqlx::query("UPDATE dao.inventory_batches SET expires_at=now()+interval '1 hour' WHERE id=$1")
         .bind(herb).execute(&pool).await.unwrap();
     let old=issue(&restart,&b,sell("logistics-shortlife-ask1",herb,1,100)).await;
+    let r=restart.market_overview(&a).await.unwrap().items.into_iter().find(|x|x.item_code=="herb").unwrap();
+    assert_eq!((r.ask_units,r.best_ask_minor),(0,None));
     let buyer=issue(&restart,&a,buy("logistics-shortlife-bid1","herb",1,150)).await;
     assert_eq!(buyer.filled_units,0);
     issue(&restart,&a,cancel("logistics-shortlife-bcan",buyer.order_id)).await;
@@ -234,6 +249,9 @@ async fn global_market_transport_capacity_and_restart(){
     let exp_ask=issue(&restart,&b,sell("logistics-expired-ask-01",lot(&restart,&b,"wood").await,1,100)).await;
     sqlx::query("UPDATE dao.market_orders SET created_at=created_at-172800,expires_at=created_at-86400 WHERE id IN ($1,$2)")
         .bind(exp_bid.order_id).bind(exp_ask.order_id).execute(&pool).await.unwrap();
+    let a_book=restart.market_overview(&a).await.unwrap().items.into_iter().find(|x|x.item_code=="wood").unwrap();
+    let b_book=restart.market_overview(&b).await.unwrap().items.into_iter().find(|x|x.item_code=="wood").unwrap();
+    assert_eq!((a_book.ask_units,b_book.bid_units),(0,0));
     assert_eq!(restart.market_maintenance().await.unwrap().0,2);
     assert_eq!(restart.market_maintenance().await.unwrap().0,0);
     assert_eq!(balance(&restart,&a).await,before);

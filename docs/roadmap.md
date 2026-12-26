@@ -21,7 +21,8 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-ECON-FISCAL-PILOT | Test-only fiscal recycling A/B using settled charges | Compare yearly liquidity, useful goods, rations, and exact conservation |
 | DAO-ECON-NPC-01 | Test-only ablation of procurement, feasible offers, production priority and combined supply | Baseline default unchanged; compare human sales, cash, rations, actual tool/pill volumes and reconciliation |
 | DAO-CARRIER-01 | Optional paid expedition of real shipments using existing freight and shared labor | Real accelerated delivery, escrow, one payment or refund, no own trade or minting; annual income comparison |
-| DAO-PLAYTEST-01C | Browser interaction, throughput and evidence-based balance corrections | Real user feedback, profiling, repeatable economic comparison |
+| DAO-PLAYTEST-01C | Market overview and automated real-browser gameplay | Directional book, expiry, auth, responsive layout and browser commands against disposable PostgreSQL |
+| DAO-PLAYTEST-01D | Human playtest, throughput and remaining economy corrections | Real feedback, profiling, sustainable income evidence |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
 MVP: WORLD/FARM/STORAGE/MARKET/NPC plus modest cultivation. Land trading, sects, advanced contracts, credit, insurance, PvP and monetization are not launch blockers. Keep one world and no seasonal wipe; no permanent connection required. Balance is provisional until human testing.
