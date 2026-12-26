@@ -1,0 +1,59 @@
+name: DAO Extended Economy
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/playtest-extended.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-extended-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {players: 1, days: 365, disasters: 0, policy: baseline}
+          - {players: 1, days: 365, disasters: 1, policy: baseline}
+          - {players: 10, days: 365, disasters: 0, policy: baseline}
+          - {players: 10, days: 365, disasters: 1, policy: baseline}
+          - {players: 100, days: 28, disasters: 1, policy: baseline}
+          - {players: 1000, days: 28, disasters: 1, policy: baseline}
+          - {players: 1000, days: 28, disasters: 1, policy: demand}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_playtest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_playtest_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_PLAYTEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_playtest_test
+      DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
+      DAO_PLAYTEST_DAYS: ${{ matrix.days }}
+      DAO_PLAYTEST_DISASTERS: ${{ matrix.disasters }}
+      DAO_PLAYTEST_POLICY: ${{ matrix.policy }}
+      DAO_PLAYTEST_REPORT: target/playtest-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.disasters }}-${{ matrix.policy }}.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Extended transactional economy
+        run: cargo test -p dao-storage --test playtest -- --ignored --nocapture
+      - name: Preserve daily measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extended-${{ matrix.players }}-${{ matrix.days }}-${{ matrix.disasters }}-${{ matrix.policy }}
+          path: target/playtest-*.csv
+          if-no-files-found: warn

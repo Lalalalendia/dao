@@ -69,7 +69,7 @@ async fn market(s:&Storage,p:&Player,v:&mut Visit,action:MarketAction){
     let cmd=MarketCommand{request_id:v.key(),action};
     v.counts.take(s.market_command(&p.subject,&cmd).await);
 }
-async fn visit(s:Storage,p:Player,day:i64,phase:i64)->Counts{
+async fn visit(s:Storage,p:Player,day:i64,phase:i64,demand_aware:bool)->Counts{
     let mut v=Visit{index:p.index,day,phase,seq:0,counts:Counts::default()};
     let a=&p.subject;
     let before=s.farm(a).await.unwrap();
@@ -166,10 +166,40 @@ async fn visit(s:Storage,p:Player,day:i64,phase:i64)->Counts{
         if surplus>0{sales.push((code,surplus));}
     }
     sales.sort_by_key(|(code,n)|(std::cmp::Reverse(*n),*code));
-    if let Some((code,surplus))=sales.first(){
-        if let Some(batch)=inv.batches.iter().filter(|b|b.item_code==*code&&!b.expired&&b.available_at.is_none()&&b.quantity>b.reserved_units)
-            .min_by_key(|b|(b.expires_at.unwrap_or(i64::MAX),b.batch_id)){
-            let units=i64::from(batch.quantity-batch.reserved_units).min(*surplus).min(6) as i32;
+    // Keep the original ranking in baseline mode. The alternative favors
+    // real visible crossing bids, not fictitious demand or price changes.
+    let mut ranked=Vec::new();
+    if demand_aware{
+        for &(code,surplus) in &sales{
+            let view=s.market(a,code).await.unwrap();
+            let ask=(npc::base_price(code)*9/10).max(1);
+            let crossing=view.bids.iter().filter(|b|!b.mine&&b.effective_limit_minor>=ask)
+                .map(|b|i64::from(b.remaining)).sum::<i64>();
+            ranked.push((code,surplus,crossing));
+        }
+        ranked.sort_by_key(|(code,n,crossing)|(std::cmp::Reverse((*n).min(*crossing).min(6)),std::cmp::Reverse(*n),*code));
+    }else{
+        ranked.extend(sales.iter().map(|(code,n)|(*code,*n,0)));
+    }
+    if let Some(&(code,surplus,_))=ranked.first(){
+        // Aggregated usable stock may span multiple inventory pages.
+        // Scan all pages for the actual oldest available lot of this SKU.
+        let mut batch=inv.batches.iter().filter(|b|b.item_code==code&&!b.expired&&b.available_at.is_none()&&b.quantity>b.reserved_units)
+            .min_by_key(|b|(b.expires_at.unwrap_or(i64::MAX),b.batch_id)).cloned();
+        let mut cursor=inv.next_after_id;
+        while let Some(after)=cursor{
+            let page=s.inventory(a,after).await.unwrap();
+            if let Some(candidate)=page.batches.into_iter().filter(|b|b.item_code==code&&!b.expired&&b.available_at.is_none()&&b.quantity>b.reserved_units)
+                .min_by_key(|b|(b.expires_at.unwrap_or(i64::MAX),b.batch_id)){
+                if batch.as_ref().is_none_or(|b|(candidate.expires_at.unwrap_or(i64::MAX),candidate.batch_id)<(b.expires_at.unwrap_or(i64::MAX),b.batch_id)){
+                    batch=Some(candidate);
+                }
+            }
+            cursor=page.next_after_id;
+            assert!(cursor.is_none_or(|next|next>after),"non-advancing inventory cursor");
+        }
+        if let Some(batch)=batch{
+            let units=i64::from(batch.quantity-batch.reserved_units).min(surplus).min(6) as i32;
             market(&s,&p,&mut v,MarketAction::Sell{batch_id:batch.batch_id,quantity:units,
                 limit_minor:(npc::base_price(code)*9/10).max(1)}).await;
         }
@@ -269,6 +299,84 @@ async fn metrics(p:&PgPool)->Vec<i64>{
     for q in qs{result.push(sqlx::query_scalar::<_,i64>(q).fetch_one(p).await.unwrap());}
     result
 }
+// Aggregates are cumulative to the checkpoint; order counts represent
+// submitted volume, not unique demand. Keep actor type and SKU separate.
+#[derive(sqlx::FromRow)]
+struct ItemMetrics{
+    actor:String,item_code:String,br:i64,bf:i64,bc:i64,bo:i64,sr:i64,sf:i64,sc:i64,so:i64,
+    bought:i64,gross:i64,usable:i64,holders:i64,expired:i64,reserved:i64,transit:i64,produced:i64,discarded:i64,
+}
+async fn diagnostics(p:&PgPool,day:i64,items:&mut impl Write,cohorts:&mut impl Write,flow:&mut impl Write,log:bool){
+    let rows=sqlx::query_as::<_,ItemMetrics>(
+      "WITH actors AS(SELECT id,CASE WHEN is_npc THEN 'npc' ELSE 'human' END AS actor FROM dao.characters),
+       orders AS(SELECT a.actor,o.item_code,
+       COALESCE(sum(initial_quantity) FILTER(WHERE side='buy'),0)::bigint AS br,
+       COALESCE(sum(initial_quantity-remaining) FILTER(WHERE side='buy'),0)::bigint AS bf,
+       COALESCE(sum(remaining) FILTER(WHERE side='buy' AND status='cancelled'),0)::bigint AS bc,
+       COALESCE(sum(remaining) FILTER(WHERE side='buy' AND status='open'),0)::bigint AS bo,
+       COALESCE(sum(initial_quantity) FILTER(WHERE side='sell'),0)::bigint AS sr,
+       COALESCE(sum(initial_quantity-remaining) FILTER(WHERE side='sell'),0)::bigint AS sf,
+       COALESCE(sum(remaining) FILTER(WHERE side='sell' AND status='cancelled'),0)::bigint AS sc,
+       COALESCE(sum(remaining) FILTER(WHERE side='sell' AND status='open'),0)::bigint AS so
+       FROM dao.market_orders o JOIN actors a ON a.id=o.owner_id GROUP BY a.actor,o.item_code),
+       trades AS(SELECT a.actor,t.item_code,sum(t.quantity)::bigint AS units,sum(t.quantity*t.price_minor)::bigint AS gross
+        FROM dao.market_trades t JOIN actors a ON a.id=t.buyer_id GROUP BY a.actor,t.item_code),
+       batches AS(SELECT a.actor,b.item_code,
+        COALESCE(sum(b.quantity-b.reserved_units) FILTER(WHERE b.available_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>to_timestamp(dao.game_second()))),0)::bigint AS usable,
+        count(DISTINCT b.character_id) FILTER(WHERE b.available_at IS NULL AND b.quantity>b.reserved_units AND (b.expires_at IS NULL OR b.expires_at>to_timestamp(dao.game_second()))) AS holders,
+        COALESCE(sum(b.quantity) FILTER(WHERE b.expires_at<=to_timestamp(dao.game_second())),0)::bigint AS expired,
+        sum(b.reserved_units)::bigint AS reserved,
+        COALESCE(sum(b.quantity) FILTER(WHERE b.available_at IS NOT NULL),0)::bigint AS transit
+        FROM dao.inventory_batches b JOIN actors a ON a.id=b.character_id GROUP BY a.actor,b.item_code),
+       movements AS(SELECT a.actor,m.item_code,
+         COALESCE(sum(delta) FILTER(WHERE kind IN ('harvest','seed_output','npc_production','profession_output')),0)::bigint AS produced,
+         COALESCE(-sum(delta) FILTER(WHERE kind='spoilage'),0)::bigint AS discarded
+         FROM dao.inventory_movements m JOIN actors a ON a.id=m.character_id GROUP BY a.actor,m.item_code),
+       catalog AS(SELECT actor,item_code FROM (VALUES ('npc'),('human')) a(actor)
+         CROSS JOIN unnest(ARRAY['rice','wheat','herb','bamboo','rice_seed','wheat_seed','herb_seed','bamboo_seed','ore','wood','pill','tool']) AS i(item_code))
+       SELECT k.actor,k.item_code,COALESCE(o.br,0) AS br,COALESCE(o.bf,0) AS bf,COALESCE(o.bc,0) AS bc,COALESCE(o.bo,0) AS bo,
+         COALESCE(o.sr,0) AS sr,COALESCE(o.sf,0) AS sf,COALESCE(o.sc,0) AS sc,COALESCE(o.so,0) AS so,COALESCE(t.units,0) AS bought,COALESCE(t.gross,0) AS gross,
+         COALESCE(b.usable,0) AS usable,COALESCE(b.holders,0) AS holders,COALESCE(b.expired,0) AS expired,COALESCE(b.reserved,0) AS reserved,COALESCE(b.transit,0) AS transit,
+         COALESCE(m.produced,0) AS produced,COALESCE(m.discarded,0) AS discarded
+       FROM catalog k LEFT JOIN orders o USING(actor,item_code) LEFT JOIN trades t USING(actor,item_code)
+        LEFT JOIN batches b USING(actor,item_code) LEFT JOIN movements m USING(actor,item_code) ORDER BY k.actor,k.item_code"
+    ).fetch_all(p).await.unwrap();
+    for ItemMetrics{actor,item_code:item,br,bf,bc,bo,sr,sf,sc,so,bought,gross,usable,holders,expired,reserved,transit,produced,discarded} in rows{
+        assert_eq!(br,bf+bc+bo);assert_eq!(sr,sf+sc+so);assert_eq!(bf,bought);
+        let line=format!("{day},{actor},{item},{br},{bf},{bc},{bo},{sr},{sf},{sc},{so},{bought},{gross},{usable},{holders},{expired},{reserved},{transit},{produced},{discarded}");
+        writeln!(items,"{line}").unwrap();if log{println!("PLAYTEST_ITEM {line}");}
+    }
+    let rows=sqlx::query_as::<_,(String,String,String,i64,i64,i64,i64,i64,i64,i64)>(
+      "WITH esc AS(SELECT owner_id,sum(reserved_minor)::bigint AS cash FROM dao.market_orders GROUP BY owner_id),
+       food AS(SELECT character_id,count(DISTINCT item_code) AS foods FROM dao.inventory_batches
+        WHERE item_code IN ('rice','wheat') AND available_at IS NULL AND quantity>reserved_units
+          AND (expires_at IS NULL OR expires_at>to_timestamp(dao.game_second())) GROUP BY character_id)
+       SELECT CASE WHEN c.is_npc THEN 'npc' ELSE 'human' END AS actor,c.region,
+         COALESCE(n.role,cv.profession,'none') AS profession,count(*),sum(w.balance_minor)::bigint,
+         COALESCE(sum(e.cash),0)::bigint,count(*) FILTER(WHERE w.balance_minor<800),
+         COALESCE(sum(cv.stage),0)::bigint,count(*) FILTER(WHERE cv.stage>=1),count(*) FILTER(WHERE f.foods=2)
+       FROM dao.characters c JOIN dao.wallets w ON w.character_id=c.id LEFT JOIN dao.npc_agents n ON n.character_id=c.id
+         LEFT JOIN dao.cultivation cv ON cv.character_id=c.id LEFT JOIN esc e ON e.owner_id=c.id
+         LEFT JOIN food f ON f.character_id=c.id GROUP BY 1,2,3 ORDER BY 1,2,3"
+    ).fetch_all(p).await.unwrap();
+    for (actor,region,role,n,cash,esc,low,stage,advanced,food) in rows{
+        let line=format!("{day},{actor},{region},{role},{n},{cash},{esc},{low},{stage},{advanced},{food}");
+        writeln!(cohorts,"{line}").unwrap();if log{println!("PLAYTEST_COHORT {line}");}
+    }
+    let rows=sqlx::query_as::<_,(String,String,String,String,i64,i64,i64,i64,i64)>(
+      "SELECT CASE WHEN b.is_npc THEN 'npc' ELSE 'human' END,CASE WHEN s.is_npc THEN 'npc' ELSE 'human' END,
+         t.region,t.seller_region,count(*),sum(t.quantity)::bigint,sum(t.quantity*t.price_minor)::bigint,
+         sum(t.commission_minor)::bigint,sum(t.freight_minor)::bigint
+       FROM dao.market_trades t JOIN dao.characters b ON b.id=t.buyer_id JOIN dao.characters s ON s.id=t.seller_id
+       GROUP BY 1,2,3,4 ORDER BY 1,2,3,4"
+    ).fetch_all(p).await.unwrap();
+    for (buyer,seller,region,src,n,units,gross,fee,freight) in rows{
+        let line=format!("{day},{buyer},{seller},{region},{src},{n},{units},{gross},{fee},{freight}");
+        writeln!(flow,"{line}").unwrap();if log{println!("PLAYTEST_FLOW {line}");}
+    }
+    items.flush().unwrap();cohorts.flush().unwrap();flow.flush().unwrap();
+}
+
 async fn set_clock(p:&PgPool,at:i64){
     let n=sqlx::query("UPDATE playtest_fixture.clock SET second=$1 WHERE id=1 AND second<=$1")
         .bind(at).execute(p).await.unwrap().rows_affected();
@@ -281,6 +389,10 @@ async fn real_economy_playtest(){
     let requested:usize=std::env::var("DAO_PLAYTEST_PLAYERS").unwrap_or("10".into()).parse().unwrap();
     let days:i64=std::env::var("DAO_PLAYTEST_DAYS").unwrap_or("28".into()).parse().unwrap();
     let crisis=std::env::var("DAO_PLAYTEST_DISASTERS").unwrap_or("1".into())=="1";
+    let policy=std::env::var("DAO_PLAYTEST_POLICY").unwrap_or("baseline".into());
+    assert!(matches!(policy.as_str(),"baseline"|"demand"));
+    let demand_aware=policy=="demand";
+    println!("POLICY {policy}");
     assert!((1..=1000).contains(&requested)&&(1..=365).contains(&days));
     let p=PgPool::connect(&url).await.unwrap();
     let (db,fresh)=sqlx::query_as::<_,(String,bool)>("SELECT current_database(),to_regnamespace('dao') IS NULL AND to_regnamespace('playtest_fixture') IS NULL")
@@ -341,6 +453,12 @@ async fn real_economy_playtest(){
     let mut out=BufWriter::new(std::fs::File::create(path).unwrap());
     writeln!(out,"day,requested,admission_rejected,disasters,human_attempted,human_accepted,human_rejected,wall_ms,admitted,npc_turns,npc_missed,human_rice_and_wheat,human_cash_below_8,stage_ge_1,stage_sum,trades,trade_units,buy_requested,buy_filled,delivered,shipment_spoiled,discarded_units,forfeited_crops,held_leases,published_events,sect_projects,market_treasury_minor,land_treasury_minor,starter_reserve_minor,player_deposits,npc_deposits,title_awards").unwrap();
     let mut counts=Counts::default();
+    let mut details=BufWriter::new(std::fs::File::create(path.with_extension("items.csv")).unwrap());
+    writeln!(details,"day,actor,item,buy_requested,buy_filled,buy_cancelled_unfilled,buy_open_unfilled,sell_offered,sell_filled,sell_cancelled_unfilled,sell_open_unfilled,trade_units_bought,trade_value_minor,usable_units,holders,expired_units,reserved_units,transit_units,produced_units,discarded_units").unwrap();
+    let mut cohorts=BufWriter::new(std::fs::File::create(path.with_extension("cohorts.csv")).unwrap());
+    writeln!(cohorts,"day,actor,region,profession,characters,wallet_minor,escrow_minor,low_cash,stage_sum,stage_ge_1,food_ready").unwrap();
+    let mut flow=BufWriter::new(std::fs::File::create(path.with_extension("flows.csv")).unwrap());
+    writeln!(flow,"day,buyer,seller,region,seller_region,trades,units,gross_minor,fee_minor,freight_minor").unwrap();
     for day in 0..days{
         for phase in 0..4{
             set_clock(&p,START+day*DAY_SECONDS+phase*VISIT).await;
@@ -354,7 +472,7 @@ async fn real_economy_playtest(){
                     let mut tasks=Vec::new();
                     for i in base..players.len().min(base+CONCURRENCY){
                         let player=players[(i+offset)%players.len()].clone();
-                        tasks.push(tokio::spawn(visit(s.clone(),player,day,phase)));
+                        tasks.push(tokio::spawn(visit(s.clone(),player,day,phase,demand_aware)));
                     }
                     for t in tasks{counts.add(t.await.unwrap());}
                 }
@@ -367,7 +485,13 @@ async fn real_economy_playtest(){
         writeln!(out,"{},{},{},{},{},{},{},{},{}",day+1,requested,rejected_admission,if crisis{1}else{0},
             counts.attempted,counts.accepted,counts.rejected,began.elapsed().as_millis(),line).unwrap();
         out.flush().unwrap();
-        if day==0||day==days-1||(day+1)%7==0{
+        // Full diagnostics in artifacts and checkpoint logs; logs remain
+        // useful even if artifact retrieval is unavailable or expired.
+        let checkpoint=day==0||day==days-1||(day+1)%7==0;
+        diagnostics(&p,day+1,&mut details,&mut cohorts,&mut flow,checkpoint).await;
+        if checkpoint{
+            println!("PLAYTEST_CSV {policy},{},{},{},{},{},{},{},{},{}",day+1,requested,rejected_admission,if crisis{1}else{0},
+                counts.attempted,counts.accepted,counts.rejected,began.elapsed().as_millis(),line);
             println!("PLAYTEST day={} admitted={} npc_turns={} missed={} food_stock={} low_cash={} trades={} fill={}/{} elapsed_ms={}",
                 day+1,row[0],row[1],row[2],row[3],row[4],row[7],row[10],row[9],began.elapsed().as_millis());
         }

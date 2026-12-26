@@ -63,3 +63,5 @@ Open /land for individual expansion and emergency leases. All starter plots are 
 
 ## Economy playtest
 The DAO Playtest workflow runs real PostgreSQL transactions in a separate disposable database with accelerated game time, and publishes daily CSV reports. The normal server has no time override. The fixed 1,000-character starter reserve includes 14 NPCs, so at most 986 humans can be admitted without a separately approved funding change. The workflow reports economic outcomes without asserting uncalibrated success thresholds. Do not run the ignored playtest against any existing or production database.
+
+Extended annual and matched-scale scenarios use the separate DAO Extended Economy workflow. See [measured baseline](docs/playtest-baseline.md). Reports separate human and NPC activity and include per-item and profession/region data. The optional demand-aware policy is test-only; production economic parameters are unchanged.
