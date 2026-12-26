@@ -222,6 +222,71 @@ async fn visit(s:Storage,p:Player,day:i64,phase:i64,demand_aware:bool)->Counts{
     v.counts
 }
 
+// Test-only settlement variants. No production API, schema migration or
+// clock setting enables these rebates. Apply only after regular maintenance
+// has committed delivery and all concurrent visits have completed.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Fiscal{Baseline,Freight,ReducedLeak}
+impl Fiscal{
+    fn parse(value:&str)->Self{match value{
+        "baseline"=>Self::Baseline,"freight"=>Self::Freight,"reduced_leak"=>Self::ReducedLeak,
+        _=>panic!("invalid fiscal pilot policy"),
+    }}
+    fn rates(self)->(i64,i64){match self{
+        Self::Baseline=>(0,0),Self::Freight=>(90,0),Self::ReducedLeak=>(90,80),
+    }}
+}
+async fn fiscal_settle(p:&PgPool,policy:Fiscal)->i64{
+    if policy==Fiscal::Baseline{return 0;}
+    let (freight_pct,commission_pct)=policy.rates();
+    let mut tx=p.begin().await.unwrap();
+    // The test runs this between visit batches. Retain the market's global
+    // lock as an additional guard. A local fill qualifies immediately;
+    // cross-region fees qualify only for actual successful delivery.
+    sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *tx).await.unwrap();
+    let rows=sqlx::query_as::<_,(i64,i64,i64)>(
+      "WITH eligible AS(
+        SELECT t.id,t.seller_id,t.freight_minor*$1::bigint/100 AS freight_return,
+          t.commission_minor*$2::bigint/100 AS fee_return
+        FROM dao.market_trades t LEFT JOIN dao.shipments s ON s.trade_id=t.id
+        WHERE (t.freight_minor=0 OR s.status='delivered')
+          AND NOT EXISTS(SELECT 1 FROM playtest_fixture.fiscal_rebates r WHERE r.trade_id=t.id)
+      ), recorded AS(
+        INSERT INTO playtest_fixture.fiscal_rebates(trade_id,character_id,freight_return,fee_return,occurred_at)
+        SELECT id,seller_id,freight_return,fee_return,dao.game_second()
+        FROM eligible WHERE freight_return+fee_return>0
+        ON CONFLICT(trade_id) DO NOTHING
+        RETURNING character_id,freight_return,fee_return
+      )
+      SELECT character_id,sum(freight_return)::bigint,sum(fee_return)::bigint
+      FROM recorded GROUP BY character_id ORDER BY character_id"
+    ).bind(freight_pct).bind(commission_pct).fetch_all(&mut *tx).await.unwrap();
+    let total=rows.iter().map(|(_,f,c)|f+c).sum::<i64>();
+    if total>0{
+        let n=sqlx::query("UPDATE dao.world SET market_treasury_minor=market_treasury_minor-$1
+          WHERE id=1 AND market_treasury_minor>=$1")
+            .bind(total).execute(&mut *tx).await.unwrap().rows_affected();
+        assert_eq!(n,1,"fiscal pilot cannot mint funds");
+        for (id,freight,commission) in rows{
+            let n=sqlx::query("UPDATE dao.wallets SET balance_minor=balance_minor+$2 WHERE character_id=$1")
+                .bind(id).bind(freight+commission).execute(&mut *tx).await.unwrap().rows_affected();
+            assert_eq!(n,1);
+        }
+    }
+    tx.commit().await.unwrap();
+    total
+}
+async fn fiscal_metrics(p:&PgPool)->(i64,i64,i64){
+    sqlx::query_as("SELECT count(*),COALESCE(sum(freight_return),0)::bigint,COALESCE(sum(fee_return),0)::bigint
+      FROM playtest_fixture.fiscal_rebates").fetch_one(p).await.unwrap()
+}
+#[test]
+fn fiscal_candidate_rates(){
+    assert_eq!(Fiscal::Baseline.rates(),(0,0));
+    assert_eq!(Fiscal::Freight.rates(),(90,0));
+    assert_eq!(Fiscal::ReducedLeak.rates(),(90,80));
+}
+
 async fn settle(s:&Storage){
     for _ in 0..10_000{if s.market_maintenance().await.unwrap()==(0,0){break;}}
     for _ in 0..2_000{if !s.land_maintenance().await.unwrap(){break;}}
@@ -240,6 +305,7 @@ async fn audit(p:&PgPool){
         UNION ALL SELECT seller_id,seller_wallet_delta FROM dao.market_cash_events WHERE seller_id IS NOT NULL
         UNION ALL SELECT character_id,wallet_delta FROM dao.sect_cash_events
         UNION ALL SELECT character_id,-fee_minor FROM dao.land_commands
+        UNION ALL SELECT character_id,freight_return+fee_return FROM playtest_fixture.fiscal_rebates
        ), totals AS (SELECT id,sum(delta) AS delta FROM legs GROUP BY id)
        SELECT count(*) FROM dao.wallets w JOIN dao.ledger l ON l.character_id=w.character_id AND l.kind='starter_grant'
        LEFT JOIN totals t ON t.id=w.character_id WHERE w.balance_minor<>l.amount_minor+COALESCE(t.delta,0)"),
@@ -253,7 +319,13 @@ async fn audit(p:&PgPool){
       ("reserved goods","WITH h AS(SELECT batch_id,owner_id,sum(remaining) AS units FROM dao.market_orders WHERE status='open' AND side='sell' GROUP BY batch_id,owner_id)
        SELECT count(*) FROM h FULL JOIN dao.inventory_batches b ON h.batch_id=b.id AND h.owner_id=b.character_id WHERE COALESCE(h.units,0)<>COALESCE(b.reserved_units,0)"),
       ("land reserve","SELECT count(*) FROM dao.world WHERE land_treasury_minor<>(SELECT COALESCE(sum(fee_minor),0) FROM dao.land_commands)"),
-      ("market reserve","SELECT count(*) FROM dao.world WHERE market_treasury_minor<>(SELECT COALESCE(sum(treasury_delta),0) FROM dao.market_cash_events)"),
+      ("market reserve","SELECT count(*) FROM dao.world WHERE market_treasury_minor<>(SELECT COALESCE(sum(treasury_delta),0) FROM dao.market_cash_events)-(SELECT COALESCE(sum(freight_return+fee_return),0) FROM playtest_fixture.fiscal_rebates)"),
+      ("fiscal eligibility","SELECT count(*) FROM playtest_fixture.fiscal_rebates r JOIN dao.market_trades t ON t.id=r.trade_id
+       LEFT JOIN dao.shipments s ON s.trade_id=t.id
+       WHERE r.character_id<>t.seller_id OR r.freight_return>t.freight_minor*90/100
+         OR r.fee_return>t.commission_minor*80/100
+         OR r.occurred_at<t.occurred_at OR (t.freight_minor>0 AND
+           (s.status IS DISTINCT FROM 'delivered' OR r.occurred_at<s.settled_at))"),
       ("sect reserve","SELECT count(*) FROM dao.sects s WHERE treasury_minor<>(SELECT COALESCE(sum(treasury_delta),0) FROM dao.sect_cash_events e WHERE e.sect_id=s.id)"),
       ("player deposits","SELECT count(*) FROM dao.profession_deposits d WHERE remaining+COALESCE((SELECT sum(output_units) FROM dao.cultivation_commands c WHERE c.region=d.region AND c.output_item=d.item_code AND c.kind='produce'),0)<>7200"),
       ("NPC deposits","SELECT count(*) FROM dao.npc_agents a WHERE role IN ('miner','woodcutter') AND resource_remaining+COALESCE((SELECT sum(delta) FROM dao.inventory_movements m WHERE m.character_id=a.character_id AND m.kind='npc_production'),0)<>720"),
@@ -392,7 +464,9 @@ async fn real_economy_playtest(){
     let policy=std::env::var("DAO_PLAYTEST_POLICY").unwrap_or("baseline".into());
     assert!(matches!(policy.as_str(),"baseline"|"demand"));
     let demand_aware=policy=="demand";
-    println!("POLICY {policy}");
+    let fiscal_name=std::env::var("DAO_PLAYTEST_FISCAL").unwrap_or("baseline".into());
+    let fiscal=Fiscal::parse(&fiscal_name);
+    println!("POLICY {policy} FISCAL {fiscal_name}");
     assert!((1..=1000).contains(&requested)&&(1..=365).contains(&days));
     let p=PgPool::connect(&url).await.unwrap();
     let (db,fresh)=sqlx::query_as::<_,(String,bool)>("SELECT current_database(),to_regnamespace('dao') IS NULL AND to_regnamespace('playtest_fixture') IS NULL")
@@ -402,6 +476,15 @@ async fn real_economy_playtest(){
     let s=Storage::connect(&url).await.unwrap();
     sqlx::raw_sql("CREATE SCHEMA playtest_fixture;
       CREATE TABLE playtest_fixture.clock(id integer PRIMARY KEY CHECK(id=1),second bigint NOT NULL);
+      CREATE TABLE playtest_fixture.fiscal_rebates(
+        trade_id bigint PRIMARY KEY REFERENCES dao.market_trades(id),
+        character_id bigint NOT NULL REFERENCES dao.characters(id),
+        freight_return bigint NOT NULL CHECK(freight_return>=0),
+        fee_return bigint NOT NULL CHECK(fee_return>=0),
+        occurred_at bigint NOT NULL CHECK(occurred_at>=0),
+        CHECK(freight_return+fee_return>0));
+      CREATE TRIGGER fiscal_rebate_immutable BEFORE UPDATE OR DELETE ON playtest_fixture.fiscal_rebates
+        FOR EACH ROW EXECUTE FUNCTION dao.reject_inventory_movement_change();
       CREATE OR REPLACE FUNCTION dao.game_second() RETURNS bigint LANGUAGE sql VOLATILE AS
       $$ SELECT second FROM playtest_fixture.clock WHERE id=1 $$;").execute(&p).await.unwrap();
     sqlx::query("INSERT INTO playtest_fixture.clock VALUES(1,$1)").bind(START).execute(&p).await.unwrap();
@@ -453,6 +536,8 @@ async fn real_economy_playtest(){
     let mut out=BufWriter::new(std::fs::File::create(path).unwrap());
     writeln!(out,"day,requested,admission_rejected,disasters,human_attempted,human_accepted,human_rejected,wall_ms,admitted,npc_turns,npc_missed,human_rice_and_wheat,human_cash_below_8,stage_ge_1,stage_sum,trades,trade_units,buy_requested,buy_filled,delivered,shipment_spoiled,discarded_units,forfeited_crops,held_leases,published_events,sect_projects,market_treasury_minor,land_treasury_minor,starter_reserve_minor,player_deposits,npc_deposits,title_awards").unwrap();
     let mut counts=Counts::default();
+    let mut fiscal_report=BufWriter::new(std::fs::File::create(path.with_extension("fiscal.csv")).unwrap());
+    writeln!(fiscal_report,"day,policy,rebated_trades,freight_return_minor,fee_return_minor,issued_minor,market_treasury_minor,land_treasury_minor,human_cash_minor,human_escrow_minor,npc_cash_minor,npc_escrow_minor").unwrap();
     let mut details=BufWriter::new(std::fs::File::create(path.with_extension("items.csv")).unwrap());
     writeln!(details,"day,actor,item,buy_requested,buy_filled,buy_cancelled_unfilled,buy_open_unfilled,sell_offered,sell_filled,sell_cancelled_unfilled,sell_open_unfilled,trade_units_bought,trade_value_minor,usable_units,holders,expired_units,reserved_units,transit_units,produced_units,discarded_units").unwrap();
     let mut cohorts=BufWriter::new(std::fs::File::create(path.with_extension("cohorts.csv")).unwrap());
@@ -464,6 +549,7 @@ async fn real_economy_playtest(){
             set_clock(&p,START+day*DAY_SECONDS+phase*VISIT).await;
             if crisis{s.disaster_schedule().await.unwrap();}
             settle(&s).await;
+            fiscal_settle(&p,fiscal).await;
             let mut turns=0;
             while s.npc_step().await.unwrap(){turns+=1;assert!(turns<=14);}
             if phase==0||phase==2{
@@ -478,6 +564,9 @@ async fn real_economy_playtest(){
                 }
             }
             settle(&s).await;
+            fiscal_settle(&p,fiscal).await;
+            // Replaying the same eligible deliveries cannot pay again.
+            assert_eq!(fiscal_settle(&p,fiscal).await,0);
         }
         audit(&p).await;
         let row=metrics(&p).await;
@@ -489,6 +578,21 @@ async fn real_economy_playtest(){
         // useful even if artifact retrieval is unavailable or expired.
         let checkpoint=day==0||day==days-1||(day+1)%7==0;
         diagnostics(&p,day+1,&mut details,&mut cohorts,&mut flow,checkpoint).await;
+        let (rebated,freight,fee)=fiscal_metrics(&p).await;
+        if fiscal==Fiscal::Baseline{assert_eq!((rebated,freight,fee),(0,0,0));}
+        if fiscal==Fiscal::Freight{assert_eq!(fee,0);}
+        let (hc,he,nc,ne)=sqlx::query_as::<_,(i64,i64,i64,i64)>(
+          "WITH escrow AS(SELECT owner_id,sum(reserved_minor)::bigint AS cash FROM dao.market_orders GROUP BY owner_id)
+           SELECT COALESCE(sum(w.balance_minor) FILTER(WHERE NOT c.is_npc),0)::bigint,
+           COALESCE(sum(e.cash) FILTER(WHERE NOT c.is_npc),0)::bigint,
+           COALESCE(sum(w.balance_minor) FILTER(WHERE c.is_npc),0)::bigint,
+           COALESCE(sum(e.cash) FILTER(WHERE c.is_npc),0)::bigint
+           FROM dao.characters c JOIN dao.wallets w ON w.character_id=c.id LEFT JOIN escrow e ON e.owner_id=c.id"
+        ).fetch_one(&p).await.unwrap();
+        let issued=10_000_000-row[20];
+        let fiscal_line=format!("{},{fiscal_name},{rebated},{freight},{fee},{issued},{},{},{hc},{he},{nc},{ne}",day+1,row[18],row[19]);
+        writeln!(fiscal_report,"{fiscal_line}").unwrap();fiscal_report.flush().unwrap();
+        if checkpoint{println!("PLAYTEST_FISCAL {fiscal_line}");}
         if checkpoint{
             println!("PLAYTEST_CSV {policy},{},{},{},{},{},{},{},{},{}",day+1,requested,rejected_admission,if crisis{1}else{0},
                 counts.attempted,counts.accepted,counts.rejected,began.elapsed().as_millis(),line);
@@ -501,6 +605,7 @@ async fn real_economy_playtest(){
     assert_eq!(s.npcs().await.unwrap().len(),14);
     let restart=Storage::connect(&url).await.unwrap();
     assert_eq!(restart.bootstrap_npcs().await.unwrap(),0);
+    assert_eq!(fiscal_settle(&p,fiscal).await,0,"restart must not replay payouts");
     audit(&p).await;
     println!("PLAYTEST COMPLETE requested={requested} days={days} accepted={} rejected={} report={report}",counts.accepted,counts.rejected);
 }
