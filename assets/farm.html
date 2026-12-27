@@ -54,6 +54,10 @@ function predictedNow(){return snapshot.server_unix_seconds+Math.max(0,Math.floo
 function state(p,n){return n<p.planted_at?"not_started":n<p.mature_at?"growing":n<p.expires_at?"ready":"spoiled";}
 function duration(s){s=Math.max(0,s);return Math.floor(s/3600)+"ч "+Math.floor(s%3600/60)+"м "+s%60+"с";}
 function render(){
+ // A command in flight is not a lost response. Retry becomes actionable
+ // only after the request finishes unsuccessfully with its key retained.
+ $("retry").hidden=!pending||busy;$("retry").disabled=busy||!pending;
+ for(const id of ["connect","create","refresh"])$(id).disabled=busy;
  if(!snapshot)return;
  const left=Math.max(0,snapshot.labor_limit-snapshot.labor_used);
  $("labor").textContent=left+" / "+snapshot.labor_limit;
@@ -86,7 +90,6 @@ function render(){
   return box;
  });
  $("plots").replaceChildren(...plots);
- $("retry").hidden=!pending;
 }
 function tick(){
  if(!snapshot)return;

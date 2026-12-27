@@ -116,6 +116,7 @@ def run(browser):
     # Deliver the real POST to Axum, then lose the HTTP response. The
     # retry must use the exact same request key and not consume a seed twice.
     attempts = []
+    committed_receipts = []
 
     def lost_response(route):
         if route.request.method != "POST":
@@ -125,21 +126,44 @@ def run(browser):
         if len(attempts) == 1:
             committed = route.fetch()
             assert committed.ok, committed.text()
+            committed_receipts.append(committed.json())
+            # At this point the actual server transaction has committed,
+            # but the browser's original POST still has no response.
             route.abort("failed")
         else:
             route.continue_()
 
     page.route("**/api/v1/farm/command", lost_response)
-    page.locator(".plot").first.get_by_role("button", name="Посеять").click()
+    page.locator(".plot").first.locator("select").select_option("rice")
+    # Visibility of the retry control alone is NOT a completion barrier.
+    # Pump the browser's network events until the intercepted request
+    # actually fails, then wait for the UI's definitive failure state.
+    with page.expect_event("requestfailed", predicate=lambda req:
+                           req.method == "POST" and req.url.endswith("/api/v1/farm/command")):
+        page.locator(".plot").first.get_by_role("button", name="Посеять").click()
+    expect(page.locator("#status")).to_contain_text("Повторите тот же запрос.")
     expect(page.locator("#retry")).to_be_visible()
-    assert stock("rice_seed") == 5
-    assert api("/api/v1/farm")["labor_used"] == 1
-    page.locator("#retry").click()
+    expect(page.locator("#retry")).to_be_enabled()
+    assert len(attempts) == len(committed_receipts) == 1, (attempts, committed_receipts)
+    assert attempts[0]["action"] == {"kind": "plant", "crop": "rice"}, attempts[0]
+    assert committed_receipts[0]["kind"] == "plant"
+    assert committed_receipts[0]["inventory_delta"] == -1
+    seeds_after_commit = stock("rice_seed")
+    labor_after_commit = api("/api/v1/farm")["labor_used"]
+    assert (seeds_after_commit, labor_after_commit) == (5, 1), (
+        "committed planting must consume exactly one seed and labor", seeds_after_commit, labor_after_commit)
+    print("BROWSER_OK committed planting observed after network failure")
+    with page.expect_response(lambda response:
+                              response.request.method == "POST" and
+                              response.url.endswith("/api/v1/farm/command")) as replay:
+        page.locator("#retry").click()
+    assert replay.value.ok, replay.value.text()
+    assert replay.value.json() == committed_receipts[0], "replay receipt differs from committed receipt"
     expect(page.locator("#status")).to_contain_text("Посев выполнен")
     expect(page.locator("#retry")).to_be_hidden()
     assert len(attempts) == 2 and attempts[0] == attempts[1]
-    assert stock("rice_seed") == 5
-    assert api("/api/v1/farm")["labor_used"] == 1
+    assert stock("rice_seed") == seeds_after_commit
+    assert api("/api/v1/farm")["labor_used"] == labor_after_commit
     expect(page.locator(".soil.growing")).to_have_count(1)
     page.unroute("**/api/v1/farm/command", lost_response)
     print("BROWSER_OK farm provision, planting and lost-response replay")
