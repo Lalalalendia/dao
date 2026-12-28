@@ -215,15 +215,39 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
     let before=cash_snapshot(p).await;
     let mut total_pairs=0usize;
     for clients in [32usize,64,128]{
-        // Two repeats per variant, reverse ABBA ordering at the middle level.
-        // Each window starts with identical conserved balances and open
-        // orders; cancelled-order history grows, so report its cardinality.
+        // Two repeats of each variant. Keep the rejected single gate
+        // reproducible only when explicitly requested; default to testing
+        // pool partitioning with the same total eight active connections.
+        // Cancelled-order history grows; log its cardinality.
         let modes:&[&str]=if cfg!(feature="perf-reference"){
-            if clients==64{&["gated","reference","reference","gated"]}
-            else{&["reference","gated","gated","reference"]}
+            if std::env::var("DAO_PERF_GATE_AB").as_deref()==Ok("1"){
+                if clients==64{&["gated","reference","reference","gated"]}
+                else{&["reference","gated","gated","reference"]}
+            }else if clients==64{
+                &["split71","split62","reference","reference","split62","split71"]
+            }else{
+                &["reference","split62","split71","split71","split62","reference"]
+            }
         }else{&["reference"]};
         for (trial,&mode) in modes.iter().enumerate(){
         let gate=if mode=="gated"{Some(Arc::new(tokio::sync::Mutex::new(())))}else{None};
+        #[cfg(feature="perf-reference")]
+        let (reader,writer,read_capacity,write_capacity)=match mode{
+            "split62"=>(s.perf_fixture_pool(6).await.unwrap(),s.perf_fixture_pool(2).await.unwrap(),6,2),
+            "split71"=>(s.perf_fixture_pool(7).await.unwrap(),s.perf_fixture_pool(1).await.unwrap(),7,1),
+            "reference"|"gated"=>{
+                let shared=s.perf_fixture_pool(8).await.unwrap();
+                (shared.clone(),shared,8,8)
+            }
+            _=>unreachable!(),
+        };
+        #[cfg(not(feature="perf-reference"))]
+        let (reader,writer,read_capacity,write_capacity)=(s.clone(),s.clone(),8,8);
+        // Same per-window prewarming, outside the measured interval.
+        for phase in MIX_PHASES{
+            for a in subjects.iter().take(8){read(&reader,a,phase).await.unwrap();}
+        }
+        drop(writer.market(&eligible[0],"rice").await.unwrap());
         let historical_orders:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_orders")
             .fetch_one(p).await.unwrap();
         let label=format!("ab_mix_{mode}_trial{trial}");
@@ -236,7 +260,7 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
         let deadline=start+Duration::from_secs(10);
         let mut tasks=Vec::new();
         for worker in 0..clients{
-            let s=s.clone();
+            let s=if worker<writers{writer.clone()}else{reader.clone()};
             let subjects=subjects.clone();
             let eligible=eligible.clone();
             let gate=gate.clone();
@@ -294,6 +318,13 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
             for (dest,src) in m.cancel_stages.iter_mut().zip(r.cancel_stages){dest.extend(src);}
         }
         let wall=start.elapsed();
+        // Close candidate pools before the next window; the original fixture
+        // and audit pools are idle during measured foreground traffic.
+        #[cfg(feature="perf-reference")]
+        {
+            reader.perf_fixture_close().await;
+            if mode=="split62"||mode=="split71"{writer.perf_fixture_close().await;}
+        }
         let reads=m.reads.iter().map(Vec::len).sum::<usize>();
         let pairs=m.pair.len();
         assert_eq!((m.create.len(),m.cancel.len()),(pairs,pairs));
@@ -317,7 +348,7 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
         total_pairs+=pairs;
         assert_eq!(cash_snapshot(p).await,before,"mixed traffic changed cash, open orders, trades or inventory movements");
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
-        println!("PERF_MIX mode={mode} trial={trial} clients={clients} readers={readers} writers={writers} reads={reads} pairs={pairs} historical_orders={historical_orders} wall_ms={:.3} errors=0",wall.as_secs_f64()*1000.0);
+        println!("PERF_MIX mode={mode} trial={trial} clients={clients} readers={readers} writers={writers} read_capacity={read_capacity} write_capacity={write_capacity} reads={reads} pairs={pairs} historical_orders={historical_orders} wall_ms={:.3} errors=0",wall.as_secs_f64()*1000.0);
         }
     }
     let (orders,commands):(i64,i64)=sqlx::query_as(

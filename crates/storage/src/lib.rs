@@ -106,6 +106,35 @@ impl Storage {
         Ok(Self { pool })
     }
 
+    /// Disposable-fixture-only pool for controlled contention experiments.
+    /// No production constructor, configured pool size or migration changes.
+    #[cfg(feature = "perf-reference")]
+    pub async fn perf_fixture_pool(&self, connections: u32) -> Result<Self, StorageError> {
+        let fixture: bool = sqlx::query_scalar(
+            "SELECT current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL"
+        ).fetch_one(&self.pool).await?;
+        if !fixture || !(1..=8).contains(&connections) {
+            return Err(StorageError::InvalidCommand);
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(connections)
+            .min_connections(connections)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET search_path TO public").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(self.pool.connect_options().as_ref().clone())
+            .await?;
+        Ok(Self { pool })
+    }
+
+    #[cfg(feature = "perf-reference")]
+    pub async fn perf_fixture_close(&self) {
+        self.pool.close().await;
+    }
+
     pub async fn ready(&self) -> Result<(), StorageError> {
         sqlx::query("SELECT id FROM dao.world WHERE id = 1")
             .fetch_one(&self.pool)
