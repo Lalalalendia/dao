@@ -8,15 +8,26 @@ use sqlx::{Postgres,Transaction};
 type Tx<'a> = Transaction<'a,Postgres>;
 
 // Background tasks keep the existing nonblocking behavior by default.
-// The explicit wait variant is exercised only by disposable performance
-// tests. Both paths use the same transaction-scoped lock and lock order.
+// Only the test candidate waits, and only for the advisory lock itself.
+// A lock timeout aborts the transaction: callers MUST roll back on false.
+// Restore the previous transaction setting before doing any business work.
 pub(super) async fn background_lock(tx:&mut Tx<'_>,wait:bool)->Result<bool,StorageError>{
-    if wait{
-        sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut **tx).await?;
-        Ok(true)
-    }else{
-        Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
-            .fetch_one(&mut **tx).await?)
+    if !wait{
+        return Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
+            .fetch_one(&mut **tx).await?);
+    }
+    let previous:String=sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut **tx).await?;
+    sqlx::query("SELECT set_config('lock_timeout','500ms',true)")
+        .execute(&mut **tx).await?;
+    match sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut **tx).await{
+        Ok(_)=>{
+            sqlx::query("SELECT set_config('lock_timeout',$1,true)")
+                .bind(previous).execute(&mut **tx).await?;
+            Ok(true)
+        }
+        Err(e) if e.as_database_error().and_then(|d|d.code()).as_deref()==Some("55P03")=>Ok(false),
+        Err(e)=>Err(e.into()),
     }
 }
 
@@ -391,7 +402,7 @@ impl Storage {
     async fn market_maintenance_with_lock(&self,wait:bool)->Result<(usize,usize),StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=background_lock(&mut tx,wait).await?;
-        if !locked{return Ok((0,0));}
+        if !locked{tx.rollback().await?;return Ok((0,0));}
         let at=now(&mut tx).await?;
         let expired=sqlx::query_as::<_,Order>(&format!(
             "SELECT {COLS} FROM dao.market_orders WHERE status='open' AND expires_at<=$1 ORDER BY expires_at,id LIMIT 32"))
@@ -639,4 +650,49 @@ pub(super) async fn market_command_locked(tx:&mut Tx<'_>,me:i64,cmd:&MarketComma
             .execute(&mut **tx).await?;
         Ok(MarketReceipt{request_id:cmd.request_id.clone(),order_id:id,action:action.into(),
             trades,filled_units,occurred_at:at})
+}
+
+
+#[cfg(all(test,feature="perf-reference"))]
+mod background_lock_tests{
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::{Duration,Instant};
+
+    #[tokio::test]
+    #[ignore="explicit disposable PostgreSQL performance fixture only"]
+    async fn bounded_background_lock_timeout_and_reuse(){
+        let url=std::env::var("DAO_PLAYTEST_DATABASE_URL").unwrap();
+        let pool=PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        let holder=PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        let db:String=sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap();
+        assert_eq!(db,"dao_playtest_test");
+        let initial:String=sqlx::query_scalar("SHOW lock_timeout").fetch_one(&pool).await.unwrap();
+        let mut held=holder.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *held).await.unwrap();
+        let mut tx=pool.begin().await.unwrap();
+        let started=Instant::now();
+        let acquired=tokio::time::timeout(Duration::from_secs(5),background_lock(&mut tx,true))
+            .await.expect("advisory lock wait must be bounded").unwrap();
+        assert!(!acquired);
+        println!("BACKGROUND_LOCK_TIMEOUT elapsed_ms={}",started.elapsed().as_millis());
+        tx.rollback().await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i32>("SELECT 1").fetch_one(&pool).await.unwrap(),1);
+        assert_eq!(sqlx::query_scalar::<_,String>("SHOW lock_timeout").fetch_one(&pool).await.unwrap(),initial);
+        held.rollback().await.unwrap();
+        let mut tx=pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '2s'").execute(&mut *tx).await.unwrap();
+        let previous:String=sqlx::query_scalar("SHOW lock_timeout").fetch_one(&mut *tx).await.unwrap();
+        assert!(background_lock(&mut tx,true).await.unwrap());
+        assert_eq!(sqlx::query_scalar::<_,String>("SHOW lock_timeout").fetch_one(&mut *tx).await.unwrap(),previous);
+        let mut probe=holder.begin().await.unwrap();
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT pg_try_advisory_xact_lock(3419325)")
+            .fetch_one(&mut *probe).await.unwrap());
+        tx.commit().await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT pg_try_advisory_xact_lock(3419325)")
+            .fetch_one(&mut *probe).await.unwrap());
+        probe.rollback().await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,String>("SHOW lock_timeout").fetch_one(&pool).await.unwrap(),initial);
+        println!("BACKGROUND_LOCK_COMPLETE timeout_rollback=ok setting_restore=ok reuse=ok transaction_scope=ok");
+    }
 }
