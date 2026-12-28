@@ -399,8 +399,11 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     }
     assert_eq!(funded.len(),32);
     let funded=Arc::new(funded);
-    // PERF-05 rejected the single pre-pool gate. Measure the actual
-    // ungated production transaction path under background contention.
+    // Keep foreground commands, shared eight-connection pool and
+    // supervisor sequence fixed; change only background lock acquisition.
+    // The old try-lock scenario remains reproducible on a fresh fixture.
+    let wait=std::env::var("DAO_PERF_BACKGROUND_TRY").as_deref()!=Ok("1");
+    let mode=if wait{"wait"}else{"reference"};
     let start=Instant::now()+Duration::from_millis(200);
     let deadline=start+Duration::from_secs(20);
     let mut tasks=Vec::new();
@@ -451,19 +454,31 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
         let s=s.clone();
         tokio::spawn(async move{
             let(mut attempts,mut turns,mut expired,mut deliveries,mut events)=(0usize,0usize,0usize,0usize,0usize);
+            let mut turns_in_window=0usize;
             let mut first_turn=None;let mut last_turn=None;
+            let mut bg_timings=[Vec::new(),Vec::new(),Vec::new()];
             tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
             while Instant::now()<deadline{
                 attempts+=1;
-                if s.npc_step().await.unwrap(){
-                    turns+=1;let elapsed=micros(start.elapsed());
+                let t=Instant::now();
+                let done=if wait{s.npc_step_perf_wait().await}else{s.npc_step().await}.unwrap();
+                bg_timings[0].push(micros(t.elapsed()));
+                if done{
+                    turns+=1;
+                    if Instant::now()<=deadline{turns_in_window+=1;}
+                    let elapsed=micros(start.elapsed());
                     first_turn.get_or_insert(elapsed);last_turn=Some(elapsed);
                 }
-                let(e,d)=s.market_maintenance().await.unwrap();expired+=e;deliveries+=d;
-                events+=s.disaster_schedule().await.unwrap();
+                let t=Instant::now();
+                let(e,d)=if wait{s.market_maintenance_perf_wait().await}else{s.market_maintenance().await}.unwrap();
+                bg_timings[1].push(micros(t.elapsed()));
+                expired+=e;deliveries+=d;
+                let t=Instant::now();
+                events+=if wait{s.disaster_schedule_perf_wait().await}else{s.disaster_schedule().await}.unwrap();
+                bg_timings[2].push(micros(t.elapsed()));
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            (attempts,turns,expired,deliveries,events,first_turn,last_turn)
+            (attempts,turns,turns_in_window,expired,deliveries,events,first_turn,last_turn,bg_timings)
         })
     };
     let(mut reads,mut buys,mut cancels,mut closed,mut rejected)=(0usize,0usize,0usize,0usize,0usize);
@@ -473,16 +488,20 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
         reads+=r;buys+=b;cancels+=c;closed+=f;rejected+=e;
         for (dest,src) in timings.iter_mut().zip(t){dest.extend(src);}
     }
-    let(attempts,turns,expired,deliveries,events,first,last)=bg.await.unwrap();
+    let(attempts,turns,turns_in_window,expired,deliveries,events,first,last,bg_timings)=bg.await.unwrap();
     let wall=start.elapsed();
     assert!(reads>0&&buys>0&&attempts>0);
     assert_eq!(buys,cancels+closed);
     let [read_samples,write_samples]=timings;
-    report(out,subjects.len(),"background_reference_read",128,read_samples,wall);
-    report(out,subjects.len(),"background_reference_bid_cycle",128,write_samples,wall);
+    report(out,subjects.len(),&format!("background_{mode}_read"),128,read_samples,wall);
+    report(out,subjects.len(),&format!("background_{mode}_bid_cycle"),128,write_samples,wall);
+    for (phase,samples) in ["npc_step","maintenance","disaster"].iter().zip(bg_timings){
+        assert_eq!(samples.len(),attempts);
+        report(out,subjects.len(),&format!("background_{mode}_{phase}"),128,samples,wall);
+    }
     let during=pending_background(p,next).await;
     assert_eq!(initial.0-during.0,turns as i64);
-    println!("PERF_BACKGROUND clients=128 reads={reads} buys={buys} cancels={cancels} filled_or_closed={closed} business_rejected={rejected} attempts={attempts} npc_due_before={} npc_turns={turns} npc_due_after={} expired={expired} deliveries={deliveries} scheduled_events={events} expired_before={} expired_after={} shipments_before={} shipments_after={} first_npc_us={} last_npc_us={} wall_ms={:.3}",
+    println!("PERF_BACKGROUND mode={mode} clients=128 reads={reads} buys={buys} cancels={cancels} filled_or_closed={closed} business_rejected={rejected} attempts={attempts} npc_due_before={} npc_turns={turns} npc_turns_in_window={turns_in_window} npc_due_after={} expired={expired} deliveries={deliveries} scheduled_events={events} expired_before={} expired_after={} shipments_before={} shipments_after={} first_npc_us={} last_npc_us={} wall_ms={:.3}",
         initial.0,during.0,initial.1,during.1,initial.2,during.2,first.unwrap_or(0),last.unwrap_or(0),wall.as_secs_f64()*1000.0);
     // Business changes are permitted here. Verify the disposition of every
     // foreground bid and the full ledger using the caller's existing audit.
@@ -498,7 +517,7 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     s.disaster_schedule().await.unwrap();
     assert_eq!(pending_background(p,next).await,(0,0,0),"background work failed to drain");
     assert_eq!(drained as i64,during.0);
-    println!("PERF_BACKGROUND_COMPLETE npc_drained_after_load={drained} remaining=0 unexpected_errors=0");
+    println!("PERF_BACKGROUND_COMPLETE mode={mode} npc_drained_after_load={drained} remaining=0 unexpected_errors=0");
 }
 
 pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
