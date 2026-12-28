@@ -284,6 +284,29 @@ impl Storage {
         Ok(receipt)
     }
 
+    /// Test-only timing of the existing command sequence. No alternate lock
+    /// order, pool configuration, or market semantics. Checkout includes
+    /// BEGIN; lock includes its SQL round trip; work includes COMMIT.
+    #[cfg(feature="perf-reference")]
+    pub async fn market_command_profiled(&self,subject:&Subject,cmd:&MarketCommand)
+        ->Result<(MarketReceipt,[u64;3]),StorageError>{
+        fn us(t:std::time::Instant)->u64{
+            t.elapsed().as_micros().max(1).min(u128::from(u64::MAX)) as u64
+        }
+        let t=std::time::Instant::now();
+        let mut tx=self.pool.begin().await?;
+        let checkout=us(t);
+        let t=std::time::Instant::now();
+        sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *tx).await?;
+        let advisory=us(t);
+        let t=std::time::Instant::now();
+        let me=actor(&mut tx,subject,true).await?;
+        let at=now(&mut tx).await?;
+        let receipt=market_command_locked(&mut tx,me,cmd,at).await?;
+        tx.commit().await?;
+        Ok((receipt,[checkout,advisory,us(t)]))
+    }
+
     pub async fn market(&self,subject:&Subject,item:&str)->Result<MarketView,StorageError>{
         if !market::valid_item(item){return Err(StorageError::InvalidCommand);}
         let mut tx=self.pool.begin().await?;
