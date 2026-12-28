@@ -113,6 +113,7 @@ async fn main() {
         .route("/api/v1/npcs", get(npc::list))
         .route("/api/v1/market", get(market::view))
         .route("/api/v1/market/overview", get(market::overview))
+        .route("/api/v1/market/refresh", get(market::refresh))
         .route("/api/v1/market/trades", get(market::trades))
         .route("/api/v1/market/shipments", get(market::shipments))
         .route("/api/v1/market/command", axum::routing::post(market::command))

@@ -84,10 +84,7 @@ function render(){
 function clearPrivate(){snapshot=null;overview=null;stock=null;bookItem=null;history=[];shipments=[];}
 async function load(){
  const item=$("item").value;
- const [book,warehouse,summary,trades,delivery]=await Promise.all([
-  api("/api/v1/market?item_code="+encodeURIComponent(item)),api("/api/v1/storage"),
-  api("/api/v1/market/overview"),api("/api/v1/market/trades"),api("/api/v1/market/shipments")
- ]);
+ const {book,warehouse,overview:summary,trades,delivery}=await api("/api/v1/market/refresh?item_code="+encodeURIComponent(item));
  snapshot=book;stock=warehouse;overview=summary;history=trades;shipments=delivery;bookItem=item;render();
 }
 async function task(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){if(e.status===401)clearPrivate();status(e.message,true);}finally{busy=false;render();}}

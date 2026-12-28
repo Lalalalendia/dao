@@ -31,6 +31,14 @@ call("/api/v1/market/overview", token=None, expected=401)
 overview=call("/api/v1/market/overview")
 assert len(overview["items"]) == 12
 assert len({i["item_code"] for i in overview["items"]}) == 12
+call("/api/v1/market/refresh?item_code=rice", token=None, expected=401)
+call("/api/v1/market/refresh?item_code=PC", expected=400)
+call("/api/v1/market/refresh?item_code=rice&owner_id=123", expected=400)
+refresh = call("/api/v1/market/refresh?item_code=rice")
+assert set(refresh) == {"book","warehouse","overview","trades","delivery"}
+assert refresh["book"]["server_unix_seconds"] == refresh["warehouse"]["server_unix_seconds"] == refresh["overview"]["server_unix_seconds"]
+assert refresh["book"]["available_minor"] == 10000
+assert len(refresh["overview"]["items"]) == 12
 call("/api/v1/market?item_code=PC", expected=400)
 book = call("/api/v1/market?item_code=rice")
 assert book["available_minor"] == 10000 and book["reserved_minor"] == 0
@@ -49,6 +57,11 @@ ask = call("/api/v1/market/command", {"request_id": "http-market-sell-00001",
 assert ask["filled_units"] == 0  # Self-trade forbidden.
 rice_overview=next(i for i in call("/api/v1/market/overview")["items"] if i["item_code"]=="rice")
 assert rice_overview == {"item_code":"rice","stock_units":1,"bid_units":0,"best_bid_minor":None,"ask_units":0,"best_ask_minor":None}
+refresh = call("/api/v1/market/refresh?item_code=rice")
+assert refresh["book"]["reserved_minor"] == 300
+assert len(refresh["book"]["own_open"]) == 2
+assert next(x for x in refresh["overview"]["items"] if x["item_code"] == "rice") == rice_overview
+assert next(x for x in refresh["warehouse"]["stock"] if x["item_code"] == "rice")["usable_units"] == 1
 stock = call("/api/v1/storage")
 rice = next(x for x in stock["stock"] if x["item_code"] == "rice")
 assert (rice["usable_units"], rice["reserved_units"]) == (1, 2)
