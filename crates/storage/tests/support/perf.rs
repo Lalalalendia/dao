@@ -330,6 +330,146 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
     println!("PERF_MIX_COMPLETE actors={} pairs={total_pairs} errors=0",subjects.len());
 }
 
+
+#[cfg(feature="perf-reference")]
+async fn pending_background(p:&PgPool,at:i64)->(i64,i64,i64){
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dao.npc_agents WHERE next_due<=$1),
+                (SELECT count(*) FROM dao.market_orders WHERE status='open' AND expires_at<=$1),
+                (SELECT count(*) FROM dao.shipments WHERE status='pending' AND arrival_at<=$1)"
+    ).bind(at).fetch_one(p).await.unwrap()
+}
+
+// Deliberately separate from the frozen A/B: NPC turns and settlements
+// mutate real state. Measure progress during contention, then drain and
+// require correctness. This is not a controlled comparison of gate modes.
+#[cfg(feature="perf-reference")]
+fn background_request_id(action:&str,worker:usize,cycle:usize)->String{
+    let id=format!("bg-{action}-{worker:03}-{cycle:012}");
+    assert!(dao_engine::farm::valid_request_id(&id));
+    id
+}
+
+#[cfg(feature="perf-reference")]
+async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<Subject>>,out:&mut impl Write,at:i64){
+    if subjects.len()<900{return;}
+    let due_at:i64=sqlx::query_scalar("SELECT max(next_due) FROM dao.npc_agents")
+        .fetch_one(p).await.unwrap();
+    let next=due_at.max(at);
+    assert_eq!(sqlx::query("UPDATE playtest_fixture.clock SET second=$1 WHERE id=1 AND second=$2")
+        .bind(next).bind(at).execute(p).await.unwrap().rows_affected(),1);
+    let initial=pending_background(p,next).await;
+    assert_eq!(initial.0,14,"all NPCs must be due");
+    let mut funded=Vec::new();
+    for a in eligible.iter(){
+        let v=s.market(a,"rice").await.unwrap();
+        if v.available_minor>=64&&v.own_open.len()<32{funded.push(a.clone());}
+        if funded.len()==32{break;}
+    }
+    assert_eq!(funded.len(),32);
+    let funded=Arc::new(funded);
+    // PERF-05 rejected the single pre-pool gate. Measure the actual
+    // ungated production transaction path under background contention.
+    let start=Instant::now()+Duration::from_millis(200);
+    let deadline=start+Duration::from_secs(20);
+    let mut tasks=Vec::new();
+    for worker in 0..128usize{
+        let s=s.clone();let subjects=subjects.clone();let funded=funded.clone();
+        tasks.push(tokio::spawn(async move{
+            let(mut reads,mut buys,mut cancels,mut closed,mut rejected)=(0usize,0usize,0usize,0usize,0usize);
+            let mut timings=[Vec::new(),Vec::new()];
+            tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+            let mut cycle=0usize;
+            while Instant::now()<deadline{
+                if worker<32{
+                    let a=&funded[worker];
+                    let cmd=MarketCommand{request_id:background_request_id("buy",worker,cycle),
+                        action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1}};
+                    let t=Instant::now();
+                    match s.market_command(a,&cmd).await{
+                        Ok(r)=>{
+                            buys+=1;
+                            if r.filled_units==1{closed+=1;}
+                            else{
+                                assert_eq!(r.filled_units,0);
+                                let cmd=MarketCommand{request_id:background_request_id("cancel",worker,cycle),
+                                    action:MarketAction::Cancel{order_id:r.order_id}};
+                                match s.market_command(a,&cmd).await{
+                                    Ok(_)=>cancels+=1,
+                                    Err(StorageError::OrderClosed)=>closed+=1,
+                                    Err(e)=>panic!("background cancel: {e:?}"),
+                                }
+                            }
+                            timings[1].push(micros(t.elapsed()));
+                        }
+                        Err(StorageError::InsufficientMoney|StorageError::OrderLimit)=>rejected+=1,
+                        Err(e)=>panic!("background buy: {e:?}"),
+                    }
+                }else{
+                    let a=&subjects[(worker+cycle*128)%subjects.len()];
+                    let t=Instant::now();
+                    read(&s,a,MIX_PHASES[MIX_PLAN[(worker+cycle)%MIX_PLAN.len()]]).await.unwrap();
+                    timings[0].push(micros(t.elapsed()));reads+=1;
+                }
+                cycle+=1;
+            }
+            (reads,buys,cancels,closed,rejected,timings)
+        }));
+    }
+    let bg={
+        let s=s.clone();
+        tokio::spawn(async move{
+            let(mut attempts,mut turns,mut expired,mut deliveries,mut events)=(0usize,0usize,0usize,0usize,0usize);
+            let mut first_turn=None;let mut last_turn=None;
+            tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+            while Instant::now()<deadline{
+                attempts+=1;
+                if s.npc_step().await.unwrap(){
+                    turns+=1;let elapsed=micros(start.elapsed());
+                    first_turn.get_or_insert(elapsed);last_turn=Some(elapsed);
+                }
+                let(e,d)=s.market_maintenance().await.unwrap();expired+=e;deliveries+=d;
+                events+=s.disaster_schedule().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            (attempts,turns,expired,deliveries,events,first_turn,last_turn)
+        })
+    };
+    let(mut reads,mut buys,mut cancels,mut closed,mut rejected)=(0usize,0usize,0usize,0usize,0usize);
+    let mut timings=[Vec::new(),Vec::new()];
+    for task in tasks{
+        let(r,b,c,f,e,t)=task.await.unwrap();
+        reads+=r;buys+=b;cancels+=c;closed+=f;rejected+=e;
+        for (dest,src) in timings.iter_mut().zip(t){dest.extend(src);}
+    }
+    let(attempts,turns,expired,deliveries,events,first,last)=bg.await.unwrap();
+    let wall=start.elapsed();
+    assert!(reads>0&&buys>0&&attempts>0);
+    assert_eq!(buys,cancels+closed);
+    let [read_samples,write_samples]=timings;
+    report(out,subjects.len(),"background_reference_read",128,read_samples,wall);
+    report(out,subjects.len(),"background_reference_bid_cycle",128,write_samples,wall);
+    let during=pending_background(p,next).await;
+    assert_eq!(initial.0-during.0,turns as i64);
+    println!("PERF_BACKGROUND clients=128 reads={reads} buys={buys} cancels={cancels} filled_or_closed={closed} business_rejected={rejected} attempts={attempts} npc_due_before={} npc_turns={turns} npc_due_after={} expired={expired} deliveries={deliveries} scheduled_events={events} expired_before={} expired_after={} shipments_before={} shipments_after={} first_npc_us={} last_npc_us={} wall_ms={:.3}",
+        initial.0,during.0,initial.1,during.1,initial.2,during.2,first.unwrap_or(0),last.unwrap_or(0),wall.as_secs_f64()*1000.0);
+    // Business changes are permitted here. Verify the disposition of every
+    // foreground bid and the full ledger using the caller's existing audit.
+    let(orders,filled,cancelled):(i64,i64,i64)=sqlx::query_as(
+        "SELECT count(*),count(*) FILTER(WHERE o.status='filled'),count(*) FILTER(WHERE o.status='cancelled')
+         FROM dao.market_orders o JOIN dao.market_commands c ON c.order_id=o.id
+         WHERE c.request_id LIKE 'bg-buy-%'"
+    ).fetch_one(p).await.unwrap();
+    assert_eq!((orders,filled,cancelled),(buys as i64,closed as i64,cancels as i64));
+    let mut drained=0usize;
+    for _ in 0..14{if !s.npc_step().await.unwrap(){break;}drained+=1;}
+    super::settle(s).await;
+    s.disaster_schedule().await.unwrap();
+    assert_eq!(pending_background(p,next).await,(0,0,0),"background work failed to drain");
+    assert_eq!(drained as i64,during.0);
+    println!("PERF_BACKGROUND_COMPLETE npc_drained_after_load={drained} remaining=0 unexpected_errors=0");
+}
+
 pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
     assert!(!subjects.is_empty());
     let fixture:bool=sqlx::query_scalar("SELECT current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL")
@@ -428,12 +568,27 @@ pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
     println!("PERF_COMPLETE storage actors={actors} writers={} read_samples_per_phase={n} pairs={pairs} replay_samples={} errors=0",
         eligible.len(),n*LEVELS.len());
-    mixed(s,p,subjects,eligible,&mut out,at).await;
+    mixed(s,p,subjects.clone(),eligible.clone(),&mut out,at).await;
+    #[cfg(feature="perf-reference")]
+    background_progress(s,p,subjects,eligible,&mut out,at).await;
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(feature="perf-reference")]
+    #[test]
+    fn background_ids_are_valid_and_unique(){
+        let mut ids=std::collections::HashSet::new();
+        for action in ["buy","cancel"]{
+            for worker in [0,31,127]{
+                for cycle in [0,1,100,usize::MAX]{
+                    assert!(ids.insert(background_request_id(action,worker,cycle)));
+                }
+            }
+        }
+    }
+
     #[test]fn nearest_rank(){
         let values=(1..=100).collect::<Vec<_>>();
         assert_eq!((percentile(&values,50),percentile(&values,95),percentile(&values,99)),(50,95,99));
