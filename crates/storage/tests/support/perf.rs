@@ -167,6 +167,113 @@ async fn cash_snapshot(p:&PgPool)->(Vec<(i64,i64)>,Vec<(i64,i64)>,i64,i64,i64){
     (wallets,open,treasury,trades,moves)
 }
 
+
+// Mixed traffic is intentionally opt-in via the existing disposable performance
+// fixture, and only on its large population. It does not change the game clock,
+// production settings, market rules or the connection pool.
+const MIX_PHASES:[&str;6]=["market_refresh","farm","storage","character","world_tiles","leaderboard"];
+const MIX_PLAN:[usize;10]=[0,0,1,0,2,3,0,1,4,5];
+
+#[derive(Default)]
+struct Mixed{
+    reads:[Vec<u64>;6],
+    create:Vec<u64>,
+    cancel:Vec<u64>,
+    pair:Vec<u64>,
+}
+
+async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<Subject>>,out:&mut impl Write,at:i64){
+    if subjects.len()<900{return;}
+    let before=cash_snapshot(p).await;
+    let mut total_pairs=0usize;
+    for clients in [32usize,64,128]{
+        let writers=(clients/4).min(eligible.len());
+        let readers=clients-writers;
+        assert!(writers>0&&readers>0);
+        // All workers share one wall-clock window. They finish their in-flight
+        // operation (or complete cancellation of their own bid) before exit.
+        let start=Instant::now()+Duration::from_millis(200);
+        let deadline=start+Duration::from_secs(10);
+        let mut tasks=Vec::new();
+        for worker in 0..clients{
+            let s=s.clone();
+            let subjects=subjects.clone();
+            let eligible=eligible.clone();
+            tasks.push(tokio::spawn(async move{
+                let mut m=Mixed::default();
+                tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+                let mut cycle=0usize;
+                loop{
+                    if worker<writers{
+                        // Each writer owns a distinct character and has at most
+                        // one extra live bid. Price one must never match.
+                        let a=&eligible[worker];
+                        let command=MarketCommand{
+                            request_id:format!("mixed-buy-{clients}-{worker}-{cycle}"),
+                            action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1},
+                        };
+                        let pair_start=Instant::now();
+                        let receipt=s.market_command(a,&command).await.expect("mixed bid");
+                        m.create.push(micros(pair_start.elapsed()));
+                        assert_eq!((receipt.trades,receipt.filled_units),(0,0),"mixed bid unexpectedly matched");
+                        let command=MarketCommand{
+                            request_id:format!("mixed-cancel-{clients}-{worker}-{cycle}"),
+                            action:MarketAction::Cancel{order_id:receipt.order_id},
+                        };
+                        let t=Instant::now();
+                        let cancelled=s.market_command(a,&command).await.expect("mixed cancellation");
+                        m.cancel.push(micros(t.elapsed()));
+                        m.pair.push(micros(pair_start.elapsed()));
+                        assert_eq!(cancelled.order_id,receipt.order_id);
+                    }else{
+                        // Independent actors for reads; rotate the operation
+                        // mix and actor so no single hot identity dominates.
+                        let phase=MIX_PLAN[(worker+cycle)%MIX_PLAN.len()];
+                        let a=&subjects[(worker+cycle*clients)%subjects.len()];
+                        let t=Instant::now();
+                        read(&s,a,MIX_PHASES[phase]).await.expect("mixed read");
+                        m.reads[phase].push(micros(t.elapsed()));
+                    }
+                    cycle+=1;
+                    if Instant::now()>=deadline{break;}
+                }
+                m
+            }));
+        }
+        let mut m=Mixed::default();
+        for task in tasks{
+            let r=task.await.unwrap();
+            for (dest,src) in m.reads.iter_mut().zip(r.reads){dest.extend(src);}
+            m.create.extend(r.create);
+            m.cancel.extend(r.cancel);
+            m.pair.extend(r.pair);
+        }
+        let wall=start.elapsed();
+        let reads=m.reads.iter().map(Vec::len).sum::<usize>();
+        let pairs=m.pair.len();
+        assert_eq!((m.create.len(),m.cancel.len()),(pairs,pairs));
+        assert!(pairs>=writers&&reads>=readers);
+        for (phase,samples) in MIX_PHASES.iter().zip(m.reads){
+            report(out,subjects.len(),&format!("mixed_{phase}"),clients,samples,wall);
+        }
+        report(out,subjects.len(),"mixed_market_create",clients,m.create,wall);
+        report(out,subjects.len(),"mixed_market_cancel",clients,m.cancel,wall);
+        report(out,subjects.len(),"mixed_market_create_cancel_pair",clients,m.pair,wall);
+        total_pairs+=pairs;
+        assert_eq!(cash_snapshot(p).await,before,"mixed traffic changed cash, open orders, trades or inventory movements");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
+        println!("PERF_MIX clients={clients} readers={readers} writers={writers} reads={reads} pairs={pairs} wall_ms={:.3} errors=0",wall.as_secs_f64()*1000.0);
+    }
+    let (orders,commands):(i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands c ON c.order_id=o.id
+           WHERE c.request_id LIKE 'mixed-buy-%' AND o.status='cancelled'),
+         (SELECT count(*) FROM dao.market_commands WHERE request_id LIKE 'mixed-%')"
+    ).fetch_one(p).await.unwrap();
+    assert_eq!(orders,total_pairs as i64);
+    assert_eq!(commands,(2*total_pairs) as i64);
+    println!("PERF_MIX_COMPLETE actors={} pairs={total_pairs} errors=0",subjects.len());
+}
+
 pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
     assert!(!subjects.is_empty());
     let fixture:bool=sqlx::query_scalar("SELECT current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL")
@@ -265,6 +372,7 @@ pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
     println!("PERF_COMPLETE storage actors={actors} writers={} read_samples_per_phase={n} pairs={pairs} replay_samples={} errors=0",
         eligible.len(),n*LEVELS.len());
+    mixed(s,p,subjects,eligible,&mut out,at).await;
 }
 
 #[cfg(test)]
