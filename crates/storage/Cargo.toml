@@ -10,7 +10,7 @@ dao-engine.workspace = true
 sqlx.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [features]
 # Disposable integration experiments only; the server always uses baseline.
