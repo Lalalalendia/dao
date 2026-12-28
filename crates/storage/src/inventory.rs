@@ -148,8 +148,7 @@ impl Storage {
     }
 }
 
-/// Caller owns the character lock; market calls also own the market advisory lock.
-/// Caller supplies the authorized actor and the same snapshot time.
+/// Read-only inventory view; caller supplies the authorized actor and snapshot time.
 pub(super) async fn inventory_view_tx(tx:&mut Tx<'_>,id:i64,at:i64,after_id:i64)->Result<InventoryView,StorageError>{
     let labor_used:i32=sqlx::query_scalar("SELECT used FROM dao.farm_labor WHERE character_id=$1 AND day_number=$2")
         .bind(id).bind(day_number(at)).fetch_optional(&mut **tx).await?.unwrap_or(0);
@@ -177,6 +176,7 @@ pub(super) async fn inventory_view_tx(tx:&mut Tx<'_>,id:i64,at:i64,after_id:i64)
     Ok(InventoryView{server_unix_seconds:at,labor_used,labor_limit:DAILY_LABOR,stock,batches,next_after_id})
 }
 
+/// Caller owns the character lock; market calls also own the market advisory lock.
 pub(super) async fn inventory_command_locked(tx:&mut Tx<'_>,id:i64,cmd:&InventoryCommand,at:i64)->Result<InventoryReceipt,StorageError>{
         if !valid_request_id(&cmd.request_id) {return Err(StorageError::InvalidCommand);}
         let (kind,code,runs,recipe)=match &cmd.action {
