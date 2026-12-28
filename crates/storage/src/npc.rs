@@ -281,7 +281,11 @@ impl Storage{
     /// At most one due agent per transaction. Missed intervals are not
     /// replayed as free production after a shutdown.
     pub async fn npc_step(&self)->Result<bool,StorageError>{
-        self.npc_step_policy(Policy::Baseline).await
+        self.npc_step_policy(Policy::Baseline,false).await
+    }
+    #[cfg(feature="perf-reference")]
+    pub async fn npc_step_perf_wait(&self)->Result<bool,StorageError>{
+        self.npc_step_policy(Policy::Baseline,true).await
     }
     /// Compiled only when an integration test explicitly requests the
     /// feature. No server flag, route or configuration enables this.
@@ -292,11 +296,11 @@ impl Storage{
             (current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL)")
             .fetch_one(&self.pool).await?;
         if !allowed{return Err(StorageError::NpcInvariant);}
-        self.npc_step_policy(policy).await
+        self.npc_step_policy(policy,false).await
     }
-    async fn npc_step_policy(&self,policy:Policy)->Result<bool,StorageError>{
+    async fn npc_step_policy(&self,policy:Policy,wait:bool)->Result<bool,StorageError>{
         let mut tx=self.pool.begin().await?;
-        let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)").fetch_one(&mut *tx).await?;
+        let locked=market::background_lock(&mut tx,wait).await?;
         if !locked{return Ok(false);}
         let at=now(&mut tx).await?;
         let agent=sqlx::query_as::<_,Agent>(
