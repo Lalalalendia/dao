@@ -1,7 +1,7 @@
 //! World spot exchange and durable delivery. All matching commands acquire a database-wide
 //! market lock BEFORE character locks. No market mutation is done by a read.
 use super::{farm::{actor,now}, inventory::{self,Journal}, Storage,StorageError};
-use dao_contracts::{market::{MarketAction,MarketCommand,MarketReceipt,MarketView,OrderView,TradeView,ShipmentView},Subject};
+use dao_contracts::{market::{MarketAction,MarketCommand,MarketReceipt,MarketView,OrderView,TradeView,ShipmentView,ItemOverview,MarketOverview},Subject};
 use dao_engine::{farm::{valid_request_id,day_number},market::{self,MAX_OPEN_ORDERS,ORDER_LIFETIME,MATCH_LIMIT}};
 use sqlx::{Postgres,Transaction};
 
@@ -16,7 +16,8 @@ struct Order {
 
 impl Order {
     fn view(self,me:i64,region:&str,travel_seconds:i64)->OrderView {
-        let r=market::route(&self.region,region).expect("known regions");
+        let r=if self.side=="buy"{market::route(region,&self.region)}
+            else{market::route(&self.region,region)}.expect("known regions");
         let effective_limit_minor=if self.side=="buy" {self.limit_minor-r.freight_unit_minor}
             else {self.limit_minor+r.freight_unit_minor};
         OrderView{order_id:self.id,side:self.side,item_code:self.item_code,region:self.region,
@@ -309,7 +310,9 @@ impl Storage {
             // The displayed world book shows indicative delivery-adjusted
             // limits; the matcher additionally checks lane capacity and lot age.
             let rows=sqlx::query_as::<_,Order>("SELECT o.* FROM dao.market_orders o
-              JOIN dao.market_routes r ON r.from_region=o.region AND r.to_region=$1
+              JOIN dao.market_routes r ON
+                r.from_region=CASE WHEN o.side='buy' THEN $1 ELSE o.region END
+                AND r.to_region=CASE WHEN o.side='buy' THEN o.region ELSE $1 END
               WHERE o.item_code=$2 AND o.side=$3 AND o.status='open' AND o.expires_at>$4
                 AND (o.region=$1 OR o.worldwide)
                 AND (o.side<>'buy' OR o.limit_minor>r.freight_unit_minor)
@@ -325,6 +328,66 @@ impl Storage {
         let bids=sides.pop().unwrap_or_default();
         let own_open=own.into_iter().map(|o|{let t=travel(&o);o.view(me,&region,t)}).collect();
         Ok(MarketView{server_unix_seconds:at,region,available_minor,reserved_minor,bids,asks,own_open})
+    }
+
+    /// Read-only, twelve-item snapshot. Volume is bounded by the current
+    /// directional lanes per item; shared route capacity and competing
+    /// transactions prevent treating it as a guaranteed execution quote.
+    pub async fn market_overview(&self,subject:&Subject)->Result<MarketOverview,StorageError>{
+        let mut tx=self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+        let me=actor(&mut tx,subject,false).await?;
+        let at=now(&mut tx).await?;
+        let region:String=sqlx::query_scalar("SELECT region FROM dao.characters WHERE id=$1")
+            .bind(me).fetch_one(&mut *tx).await?;
+        let items:Vec<String>=dao_engine::npc::ITEMS.iter().map(|x|x.to_string()).collect();
+        let rows=sqlx::query_as::<_,(String,i64,i64,Option<i64>,i64,Option<i64>)>(
+          "WITH lanes AS MATERIALIZED(
+             SELECT r.from_region,r.to_region,d.freight_unit_minor,d.travel_seconds,
+                    GREATEST(0,d.daily_capacity-COALESCE(u.used,0)) AS capacity
+             FROM dao.market_routes r CROSS JOIN LATERAL dao.disaster_lane(r.from_region,r.to_region,$3) d
+             LEFT JOIN dao.route_usage u ON u.from_region=r.from_region AND u.to_region=r.to_region AND u.day_number=$4
+             WHERE r.from_region=$2 OR r.to_region=$2
+           ), eligible AS(
+             SELECT o.item_code,o.side,o.region,l.capacity,o.remaining,
+                    CASE WHEN o.side='buy' THEN o.limit_minor-l.freight_unit_minor
+                         ELSE o.limit_minor+l.freight_unit_minor END AS price
+             FROM dao.market_orders o JOIN lanes l ON
+                l.from_region=CASE WHEN o.side='buy' THEN $2 ELSE o.region END
+                AND l.to_region=CASE WHEN o.side='buy' THEN o.region ELSE $2 END
+             LEFT JOIN dao.inventory_batches b ON b.id=o.batch_id AND b.character_id=o.owner_id
+             WHERE o.owner_id<>$1 AND o.status='open' AND o.expires_at>$3
+               AND (o.region=$2 OR o.worldwide) AND l.capacity>0 AND o.remaining>0
+               AND ((o.side='buy' AND o.limit_minor>l.freight_unit_minor) OR
+                 (o.side='sell' AND b.id IS NOT NULL AND b.available_at IS NULL
+                    AND b.reserved_units>=o.remaining AND
+                    (b.expires_at IS NULL OR b.expires_at>to_timestamp($3::bigint+l.travel_seconds))))
+           ), per_lane AS(
+             SELECT item_code,side,region,LEAST(sum(remaining),capacity)::bigint AS units,
+               max(price) AS highest,min(price) AS lowest FROM eligible
+             GROUP BY item_code,side,region,capacity
+           ), book AS(
+             SELECT item_code,
+               COALESCE(sum(units) FILTER(WHERE side='buy'),0)::bigint AS bids,
+               max(highest) FILTER(WHERE side='buy') AS bid,
+               COALESCE(sum(units) FILTER(WHERE side='sell'),0)::bigint AS asks,
+               min(lowest) FILTER(WHERE side='sell') AS ask
+             FROM per_lane GROUP BY item_code
+           ), stock AS(
+             SELECT item_code,sum(quantity-reserved_units)::bigint AS units
+             FROM dao.inventory_batches WHERE character_id=$1 AND available_at IS NULL
+               AND quantity>reserved_units AND (expires_at IS NULL OR expires_at>to_timestamp($3::bigint))
+             GROUP BY item_code
+           )
+           SELECT k.item_code,COALESCE(s.units,0),COALESCE(b.bids,0),b.bid,COALESCE(b.asks,0),b.ask
+           FROM unnest($5::text[]) WITH ORDINALITY AS k(item_code,position)
+           LEFT JOIN stock s ON s.item_code=k.item_code LEFT JOIN book b ON b.item_code=k.item_code
+           ORDER BY k.position"
+        ).bind(me).bind(&region).bind(at).bind(day_number(at)).bind(&items).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(MarketOverview{server_unix_seconds:at,region,items:rows.into_iter().map(
+            |(item_code,stock_units,bid_units,best_bid_minor,ask_units,best_ask_minor)|
+             ItemOverview{item_code,stock_units,bid_units,best_bid_minor,ask_units,best_ask_minor}).collect()})
     }
 
     pub async fn market_trades(&self,subject:&Subject)->Result<Vec<TradeView>,StorageError>{

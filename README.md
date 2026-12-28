@@ -68,3 +68,5 @@ Extended annual and matched-scale scenarios use the separate DAO Extended Econom
 
 ## Freight work
 The /carrier page lets humans accept eligible existing regional shipments to reduce remaining travel time. Labor is spent once, wages reserved from actual freight, payment occurs only with successful delivery. Unclaimed shipments retain normal automatic transport. Balance terms provisional.
+
+The market overview summarizes all twelve products using live orders and route conditions. It is an indicative guide, not a guaranteed sale price or automatic trading strategy.

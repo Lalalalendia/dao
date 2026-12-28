@@ -27,6 +27,10 @@ def call(path, body=None, token=TOKEN, expected=200):
 assert b'id="buy"' in call("/market", token=None)
 call("/api/v1/market?item_code=rice", token=None, expected=401)
 call("/api/v1/market/trades", token=None, expected=401)
+call("/api/v1/market/overview", token=None, expected=401)
+overview=call("/api/v1/market/overview")
+assert len(overview["items"]) == 12
+assert len({i["item_code"] for i in overview["items"]}) == 12
 call("/api/v1/market?item_code=PC", expected=400)
 book = call("/api/v1/market?item_code=rice")
 assert book["available_minor"] == 10000 and book["reserved_minor"] == 0
@@ -43,6 +47,8 @@ lot = next(x for x in stock["batches"] if x["item_code"] == "rice")
 ask = call("/api/v1/market/command", {"request_id": "http-market-sell-00001",
     "action": {"kind": "sell", "batch_id": lot["batch_id"], "quantity": 2, "limit_minor": 100}})
 assert ask["filled_units"] == 0  # Self-trade forbidden.
+rice_overview=next(i for i in call("/api/v1/market/overview")["items"] if i["item_code"]=="rice")
+assert rice_overview == {"item_code":"rice","stock_units":1,"bid_units":0,"best_bid_minor":None,"ask_units":0,"best_ask_minor":None}
 stock = call("/api/v1/storage")
 rice = next(x for x in stock["stock"] if x["item_code"] == "rice")
 assert (rice["usable_units"], rice["reserved_units"]) == (1, 2)

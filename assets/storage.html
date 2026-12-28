@@ -10,8 +10,10 @@ button,input,select{font:inherit;border:1px solid #6b826b;border-radius:7px;padd
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffdc7f;outline-offset:2px}
 .muted{color:#b6c3b4;font-size:13px}.bad{color:#ffc7ab}#status{min-height:1.6em}
 .tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #435346}th{font-size:13px;color:#c1d0bc}td{white-space:nowrap}td.num,th.num{text-align:right}
-.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.item{padding:10px;background:#1b2b21;border-radius:7px}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px}.item{padding:10px;background:#1b2b21;border-radius:7px}
 .item strong{display:block;font-size:18px}.summary small{display:block;color:#b6c3b4}
+
+main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,label{max-width:100%}button{white-space:normal;overflow-wrap:anywhere}p,h1,h2,h3,small,nav{overflow-wrap:anywhere}.scroll,.tablewrap{min-width:0;max-width:100%;overflow-x:auto}
 </style></head><body><main>
 <nav><a href="/">DAO</a> · <a href="/world">Карта</a> · <a href="/farm">Хозяйство</a> · <a href="/market">Биржа</a></nav>
 <h1>Склад и семена</h1><p class="muted">Свежие и просроченные партии хранятся отдельно в учёте. Просроченное нельзя использовать.</p>

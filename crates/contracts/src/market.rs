@@ -78,3 +78,20 @@ pub struct ShipmentView {
     pub arrival_at:i64,
     pub status:String,
 }
+
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct ItemOverview {
+    pub item_code:String,
+    pub stock_units:i64,
+    pub bid_units:i64,
+    pub best_bid_minor:Option<i64>,
+    pub ask_units:i64,
+    pub best_ask_minor:Option<i64>,
+}
+
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct MarketOverview {
+    pub server_unix_seconds:i64,
+    pub region:String,
+    pub items:Vec<ItemOverview>,
+}
