@@ -54,6 +54,9 @@ jobs:
           mkdir -p target
           (uname -a; lscpu; free -m; rustc -V; cargo -V;
            docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_playtest_test -c 'SELECT version()') | tee target/perf-environment.txt
+      - name: Bounded background lock timeout and transaction reuse
+        if: matrix.players == 1
+        run: cargo test --release -p dao-storage --features perf-reference --lib bounded_background_lock_timeout_and_reuse -- --ignored --nocapture
       - name: Populate world, measure actual storage and market operations
         run: cargo test --release -p dao-storage --features perf-reference --test playtest -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
