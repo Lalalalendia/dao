@@ -180,24 +180,31 @@ struct Mixed{
     create:Vec<u64>,
     cancel:Vec<u64>,
     pair:Vec<u64>,
-    create_stages:[Vec<u64>;3],
-    cancel_stages:[Vec<u64>;3],
+    create_stages:[Vec<u64>;4],
+    cancel_stages:[Vec<u64>;4],
 }
 
-async fn mixed_command(s:&Storage,a:&Subject,cmd:&MarketCommand)
-    ->Result<(MarketReceipt,Option<[u64;3]>),StorageError>{
+// Experimental process-local serialization only; the database-wide lock
+// remains inside the exact same profiled transaction. The gate is shared by
+// every writer in a scenario, held until COMMIT, and never held by readers.
+async fn mixed_command(s:&Storage,a:&Subject,cmd:&MarketCommand,gate:Option<&tokio::sync::Mutex<()>>)
+    ->Result<(MarketReceipt,Option<[u64;4]>),StorageError>{
+    let t=Instant::now();
+    let _guard=match gate{Some(g)=>Some(g.lock().await),None=>None};
+    let local=if gate.is_some(){micros(t.elapsed())}else{0};
     #[cfg(feature="perf-reference")]
     {
-        let (receipt,stages)=s.market_command_profiled(a,cmd).await?;
-        Ok((receipt,Some(stages)))
+        let (receipt,[checkout,advisory,work])=s.market_command_profiled(a,cmd).await?;
+        Ok((receipt,Some([local,checkout,advisory,work])))
     }
     #[cfg(not(feature="perf-reference"))]
     {
+        let _=local;
         Ok((s.market_command(a,cmd).await?,None))
     }
 }
 
-fn record_stages(dest:&mut [Vec<u64>;3],stages:Option<[u64;3]>){
+fn record_stages(dest:&mut [Vec<u64>;4],stages:Option<[u64;4]>){
     if let Some(stages)=stages{
         for (samples,us) in dest.iter_mut().zip(stages){samples.push(us);}
     }
@@ -208,6 +215,18 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
     let before=cash_snapshot(p).await;
     let mut total_pairs=0usize;
     for clients in [32usize,64,128]{
+        // Two repeats per variant, reverse ABBA ordering at the middle level.
+        // Each window starts with identical conserved balances and open
+        // orders; cancelled-order history grows, so report its cardinality.
+        let modes:&[&str]=if cfg!(feature="perf-reference"){
+            if clients==64{&["gated","reference","reference","gated"]}
+            else{&["reference","gated","gated","reference"]}
+        }else{&["reference"]};
+        for (trial,&mode) in modes.iter().enumerate(){
+        let gate=if mode=="gated"{Some(Arc::new(tokio::sync::Mutex::new(())))}else{None};
+        let historical_orders:i64=sqlx::query_scalar("SELECT count(*) FROM dao.market_orders")
+            .fetch_one(p).await.unwrap();
+        let label=format!("ab_mix_{mode}_trial{trial}");
         let writers=(clients/4).min(eligible.len());
         let readers=clients-writers;
         assert!(writers>0&&readers>0);
@@ -220,6 +239,7 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
             let s=s.clone();
             let subjects=subjects.clone();
             let eligible=eligible.clone();
+            let gate=gate.clone();
             tasks.push(tokio::spawn(async move{
                 let mut m=Mixed::default();
                 tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
@@ -230,20 +250,20 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
                         // one extra live bid. Price one must never match.
                         let a=&eligible[worker];
                         let command=MarketCommand{
-                            request_id:format!("mixed-buy-{clients}-{worker}-{cycle}"),
+                            request_id:format!("mixed-buy-{mode}-{clients}-{trial}-{worker}-{cycle}"),
                             action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1},
                         };
                         let pair_start=Instant::now();
-                        let (receipt,stages)=mixed_command(&s,a,&command).await.expect("mixed bid");
+                        let (receipt,stages)=mixed_command(&s,a,&command,gate.as_deref()).await.expect("mixed bid");
                         m.create.push(micros(pair_start.elapsed()));
                         record_stages(&mut m.create_stages,stages);
                         assert_eq!((receipt.trades,receipt.filled_units),(0,0),"mixed bid unexpectedly matched");
                         let command=MarketCommand{
-                            request_id:format!("mixed-cancel-{clients}-{worker}-{cycle}"),
+                            request_id:format!("mixed-cancel-{mode}-{clients}-{trial}-{worker}-{cycle}"),
                             action:MarketAction::Cancel{order_id:receipt.order_id},
                         };
                         let t=Instant::now();
-                        let (cancelled,stages)=mixed_command(&s,a,&command).await.expect("mixed cancellation");
+                        let (cancelled,stages)=mixed_command(&s,a,&command,gate.as_deref()).await.expect("mixed cancellation");
                         m.cancel.push(micros(t.elapsed()));
                         record_stages(&mut m.cancel_stages,stages);
                         m.pair.push(micros(pair_start.elapsed()));
@@ -279,25 +299,26 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
         assert_eq!((m.create.len(),m.cancel.len()),(pairs,pairs));
         assert!(pairs>=writers&&reads>=readers);
         for (phase,samples) in MIX_PHASES.iter().zip(m.reads){
-            report(out,subjects.len(),&format!("mixed_{phase}"),clients,samples,wall);
+            report(out,subjects.len(),&format!("{label}_{phase}"),clients,samples,wall);
         }
-        report(out,subjects.len(),"mixed_market_create",clients,m.create,wall);
-        report(out,subjects.len(),"mixed_market_cancel",clients,m.cancel,wall);
-        report(out,subjects.len(),"mixed_market_create_cancel_pair",clients,m.pair,wall);
+        report(out,subjects.len(),&format!("{label}_market_create"),clients,m.create,wall);
+        report(out,subjects.len(),&format!("{label}_market_cancel"),clients,m.cancel,wall);
+        report(out,subjects.len(),&format!("{label}_market_create_cancel_pair"),clients,m.pair,wall);
         // Profile rows are components of the same commands, not additional
         // operations. Their rates therefore must not be added to throughput.
         for (operation,stages) in [("create",m.create_stages),("cancel",m.cancel_stages)]{
-            for (stage,samples) in ["checkout_begin","advisory_lock","work_commit"].iter().zip(stages){
+            for (stage,samples) in ["local_gate","checkout_begin","advisory_lock","work_commit"].iter().zip(stages){
                 if cfg!(feature="perf-reference"){assert_eq!(samples.len(),pairs);}
                 if !samples.is_empty(){
-                    report(out,subjects.len(),&format!("profile_market_{operation}_{stage}"),clients,samples,wall);
+                    report(out,subjects.len(),&format!("{label}_profile_market_{operation}_{stage}"),clients,samples,wall);
                 }
             }
         }
         total_pairs+=pairs;
         assert_eq!(cash_snapshot(p).await,before,"mixed traffic changed cash, open orders, trades or inventory movements");
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
-        println!("PERF_MIX clients={clients} readers={readers} writers={writers} reads={reads} pairs={pairs} wall_ms={:.3} errors=0",wall.as_secs_f64()*1000.0);
+        println!("PERF_MIX mode={mode} trial={trial} clients={clients} readers={readers} writers={writers} reads={reads} pairs={pairs} historical_orders={historical_orders} wall_ms={:.3} errors=0",wall.as_secs_f64()*1000.0);
+        }
     }
     let (orders,commands):(i64,i64)=sqlx::query_as(
         "SELECT (SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands c ON c.order_id=o.id
