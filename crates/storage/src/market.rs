@@ -7,6 +7,19 @@ use sqlx::{Postgres,Transaction};
 
 type Tx<'a> = Transaction<'a,Postgres>;
 
+// Background tasks keep the existing nonblocking behavior by default.
+// The explicit wait variant is exercised only by disposable performance
+// tests. Both paths use the same transaction-scoped lock and lock order.
+pub(super) async fn background_lock(tx:&mut Tx<'_>,wait:bool)->Result<bool,StorageError>{
+    if wait{
+        sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut **tx).await?;
+        Ok(true)
+    }else{
+        Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
+            .fetch_one(&mut **tx).await?)
+    }
+}
+
 #[derive(Debug,sqlx::FromRow)]
 struct Order {
     id:i64, owner_id:i64, region:String, side:String, item_code:String,
@@ -367,9 +380,17 @@ impl Storage {
     /// Bounded, restart-safe maintenance. All instances use the same lock;
     /// a busy market is skipped, rather than queued behind another worker.
     pub async fn market_maintenance(&self)->Result<(usize,usize),StorageError>{
+        self.market_maintenance_with_lock(false).await
+    }
+
+    #[cfg(feature="perf-reference")]
+    pub async fn market_maintenance_perf_wait(&self)->Result<(usize,usize),StorageError>{
+        self.market_maintenance_with_lock(true).await
+    }
+
+    async fn market_maintenance_with_lock(&self,wait:bool)->Result<(usize,usize),StorageError>{
         let mut tx=self.pool.begin().await?;
-        let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
-            .fetch_one(&mut *tx).await?;
+        let locked=background_lock(&mut tx,wait).await?;
         if !locked{return Ok((0,0));}
         let at=now(&mut tx).await?;
         let expired=sqlx::query_as::<_,Order>(&format!(
