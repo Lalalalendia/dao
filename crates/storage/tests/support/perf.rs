@@ -403,7 +403,22 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     // supervisor sequence fixed; change only background lock acquisition.
     // The old try-lock scenario remains reproducible on a fresh fixture.
     let wait=std::env::var("DAO_PERF_BACKGROUND_TRY").as_deref()!=Ok("1");
-    let mode=if wait{"wait"}else{"reference"};
+    let mode=if wait{"bounded_wait"}else{"reference"};
+    if wait{
+        // Intentionally hold the actual market lock before starting traffic.
+        // Each candidate API must return normally after timeout, roll back,
+        // leave all pending work unchanged and allow the same pool to be reused.
+        let before=cash_snapshot(p).await;
+        let mut held=p.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(3419325)").execute(&mut *held).await.unwrap();
+        assert!(!s.npc_step_perf_wait().await.unwrap());
+        assert_eq!(s.market_maintenance_perf_wait().await.unwrap(),(0,0));
+        assert_eq!(s.disaster_schedule_perf_wait().await.unwrap(),0);
+        held.rollback().await.unwrap();
+        assert_eq!(pending_background(p,next).await,initial);
+        assert_eq!(cash_snapshot(p).await,before);
+        println!("PERF_BACKGROUND_TIMEOUT_ROLLBACK all_three_workers=ok pending_unchanged=ok cash_unchanged=ok");
+    }
     let start=Instant::now()+Duration::from_millis(200);
     let deadline=start+Duration::from_secs(20);
     let mut tasks=Vec::new();
