@@ -70,3 +70,6 @@ Extended annual and matched-scale scenarios use the separate DAO Extended Econom
 The /carrier page lets humans accept eligible existing regional shipments to reduce remaining travel time. Labor is spent once, wages reserved from actual freight, payment occurs only with successful delivery. Unclaimed shipments retain normal automatic transport. Balance terms provisional.
 
 The market overview summarizes all twelve products using live orders and route conditions. It is an indicative guide, not a guaranteed sale price or automatic trading strategy.
+
+## Performance baseline
+DAO Performance CI runs release-mode measurements against real populated disposable PostgreSQL worlds and a separate one-identity localhost HTTP server. CSVs and logs include sample count, concurrency, wall time, throughput, median and tail latency. No extrapolation to production capacity or real human behavior until measured on representative hardware and identity integration.

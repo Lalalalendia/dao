@@ -1,0 +1,118 @@
+name: DAO Performance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/perf.yml'
+      - 'crates/storage/tests/support/perf.rs'
+      - 'scripts/perf_http.py'
+      - 'crates/storage/src/**'
+      - 'migrations/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        players: [1, 10, 100, 1000]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_playtest_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_playtest_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_PLAYTEST_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_playtest_test
+      DAO_PLAYTEST_PLAYERS: ${{ matrix.players }}
+      DAO_PLAYTEST_DAYS: "7"
+      DAO_PLAYTEST_DISASTERS: "1"
+      DAO_PLAYTEST_POLICY: baseline
+      DAO_PLAYTEST_FISCAL: baseline
+      DAO_PLAYTEST_NPC_POLICY: baseline
+      DAO_PLAYTEST_CARRIER: "0"
+      DAO_PLAYTEST_PERF: "1"
+      DAO_PLAYTEST_REPORT: target/playtest-perf-${{ matrix.players }}.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Record runner and database environment
+        run: |
+          mkdir -p target
+          (uname -a; lscpu; free -m; rustc -V; cargo -V;
+           docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_playtest_test -c 'SELECT version()') | tee target/perf-environment.txt
+      - name: Populate world, measure actual storage and market operations
+        run: cargo test --release -p dao-storage --test playtest -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-storage-${{ matrix.players }}
+          path: |
+            target/playtest-perf-*.csv
+            target/perf-environment.txt
+          if-no-files-found: warn
+  http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_perf_http_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_perf_http_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_perf_http_test
+      DAO_DEV_TOKEN: dao-ci-performance-local-token-not-production-12345
+      DAO_PORT: "8080"
+      DAO_NPC_ENABLED: "0"
+      DAO_DISASTER_ENABLED: "0"
+      DAO_HTTP_PERF_REPORT: target/perf-http.csv
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release -p dao-web
+      - name: Measure release HTTP server on loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          (uname -a; lscpu; free -m; rustc -V; cargo -V) | tee target/perf-environment.txt
+          target/release/dao-web > target/perf-http-server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat target/perf-http-server.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/readyz
+          python3 -u scripts/perf_http.py
+          docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_perf_http_test -v ON_ERROR_STOP=1 -Atc "SELECT starter_reserve_minor+market_treasury_minor+land_treasury_minor+carrier_escrow_minor+(SELECT COALESCE(sum(balance_minor),0) FROM dao.wallets)+(SELECT COALESCE(sum(reserved_minor),0) FROM dao.market_orders)+(SELECT COALESCE(sum(treasury_minor),0) FROM dao.sects) FROM dao.world WHERE id=1" | grep -x 10000000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-http-local
+          path: |
+            target/perf-http.csv
+            target/perf-http-server.log
+            target/perf-environment.txt
+          if-no-files-found: warn
