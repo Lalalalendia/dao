@@ -42,7 +42,7 @@ impl Storage{
     async fn disaster_schedule_with_lock(&self,wait:bool)->Result<usize,StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=super::market::background_lock(&mut tx,wait).await?;
-        if !locked{return Ok(0);}
+        if !locked{tx.rollback().await?;return Ok(0);}
         let at=now(&mut tx).await?;
         sqlx::query("INSERT INTO dao.disaster_calendar(id,next_cycle,next_warning) VALUES(1,0,$1)
           ON CONFLICT(id) DO NOTHING").bind(at).execute(&mut *tx).await?;
