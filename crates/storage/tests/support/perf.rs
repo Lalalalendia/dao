@@ -1,0 +1,248 @@
+//! Opt-in release-mode measurements on the real disposable playtest DB.
+//! Each stage completes before the next. No artificial wallets, batches,
+//! orders, identities, or mutable runtime clock endpoint.
+use dao_contracts::{Subject,market::{MarketAction,MarketCommand,MarketReceipt}};
+use dao_storage::{Storage,StorageError};
+use sqlx::PgPool;
+use std::{io::{BufWriter,Write},path::Path,sync::Arc,time::{Duration,Instant}};
+
+const LEVELS:[usize;3]=[1,8,32];
+const READS:[&str;15]=["character","farm","storage","ledger","market_book","market_overview",
+    "market_trades","shipments","market_refresh","world_tiles","cultivation","leaderboard",
+    "sect","land","carrier"];
+
+fn percentile(sorted:&[u64],n:usize)->u64{
+    assert!(!sorted.is_empty()&&(1..=100).contains(&n));
+    sorted[(sorted.len()*n).div_ceil(100)-1]
+}
+fn micros(d:Duration)->u64{d.as_micros().max(1).min(u128::from(u64::MAX)) as u64}
+fn report(out:&mut impl Write,actors:usize,phase:&str,clients:usize,mut samples:Vec<u64>,wall:Duration){
+    assert!(!samples.is_empty());
+    samples.sort_unstable();
+    let seconds=wall.as_secs_f64().max(0.000001);
+    let count=samples.len();
+    let mean=samples.iter().map(|&s|s as f64).sum::<f64>()/count as f64;
+    let rate=count as f64/seconds;
+    let row=format!("{actors},{phase},{clients},{count},0,{:.3},{rate:.2},{mean:.2},{},{},{},{},{}",
+        seconds*1000.0,percentile(&samples,50),percentile(&samples,95),percentile(&samples,99),samples[0],samples[count-1]);
+    writeln!(out,"{row}").unwrap();out.flush().unwrap();
+    println!("PERF_STORAGE {row}");
+}
+
+async fn read(store:&Storage,a:&Subject,phase:&str)->Result<(),StorageError>{
+    match phase{
+        "character"=>{assert!(store.character(a).await?.is_some());}
+        "farm"=>{drop(store.farm(a).await?);}
+        "storage"=>{drop(store.inventory(a,0).await?);}
+        "ledger"=>{drop(store.inventory_ledger(a,0).await?);}
+        "market_book"=>{drop(store.market(a,"rice").await?);}
+        "market_overview"=>{assert_eq!(store.market_overview(a).await?.items.len(),12);}
+        "market_trades"=>{drop(store.market_trades(a).await?);}
+        "shipments"=>{drop(store.shipments(a).await?);}
+        "market_refresh"=>{
+            // Same five concurrent storage reads as the browser's
+            // refresh; one sample measures the whole logical refresh.
+            let (book,overview,stock,trades,shipments)=tokio::try_join!(
+                store.market(a,"rice"),store.market_overview(a),store.inventory(a,0),
+                store.market_trades(a),store.shipments(a))?;
+            assert_eq!(overview.items.len(),12);
+            drop((book,overview,stock,trades,shipments));
+        }
+        "world_tiles"=>{assert_eq!(store.tiles(0,25,20,20).await?.len(),400);}
+        "cultivation"=>{drop(store.cultivation(a).await?);}
+        "leaderboard"=>{drop(store.leaderboard(None).await?);}
+        "sect"=>{drop(store.sect(a).await?);}
+        "land"=>{drop(store.land(a).await?);}
+        "carrier"=>{drop(store.carrier(a).await?);}
+        _=>unreachable!(),
+    }
+    Ok(())
+}
+
+async fn read_phase(s:&Storage,subjects:Arc<Vec<Subject>>,phase:&'static str,clients:usize,n:usize)
+    ->(Vec<u64>,Duration){
+    // Closed-loop workers: the latency includes waiting for the real
+    // eight-connection pool, SQL execution and row decoding. No network.
+    let start=Instant::now();
+    let mut tasks=Vec::new();
+    for worker in 0..clients{
+        let s=s.clone();let subjects=subjects.clone();
+        tasks.push(tokio::spawn(async move{
+            let mut timings=Vec::new();
+            for i in (worker..n).step_by(clients){
+                let a=&subjects[i*subjects.len()/n];
+                let t=Instant::now();
+                read(&s,a,phase).await.unwrap_or_else(|e|panic!("read {phase} worker {worker}: {e:?}"));
+                timings.push(micros(t.elapsed()));
+            }
+            timings
+        }));
+    }
+    let mut all=Vec::new();
+    for task in tasks{all.extend(task.await.unwrap());}
+    assert_eq!(all.len(),n);
+    (all,start.elapsed())
+}
+
+#[derive(Clone)]
+struct Replay{subject:Subject,command:MarketCommand,receipt:MarketReceipt}
+struct Writes{create:Vec<u64>,cancel:Vec<u64>,roundtrip:Vec<u64>,replays:Vec<Replay>}
+
+async fn writes(s:&Storage,subjects:Arc<Vec<Subject>>,clients:usize,cycles:usize)->(Writes,Duration){
+    // Each actor belongs to exactly one worker per phase. It has at most
+    // one additional open order, so the benchmark cannot create an
+    // artificial 32-order-limit storm. Real low-price bids and cancellations
+    // exercise the market lock, escrow, journal and matcher lookup.
+    let start=Instant::now();
+    let mut tasks=Vec::new();
+    for worker in 0..clients{
+        let s=s.clone();let subjects=subjects.clone();
+        tasks.push(tokio::spawn(async move{
+            let mut out=Writes{create:vec![],cancel:vec![],roundtrip:vec![],replays:vec![]};
+            for cycle in 0..cycles{
+                for i in (worker..subjects.len()).step_by(clients){
+                    let a=&subjects[i];
+                    let command=MarketCommand{request_id:format!("perf-buy-{clients:02}-{i:05}-{cycle:05}"),
+                        action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1}};
+                    let pair_start=Instant::now();
+                    let t=Instant::now();
+                    let receipt=s.market_command(a,&command).await.expect("fresh benchmark bid");
+                    out.create.push(micros(t.elapsed()));
+                    assert_eq!((receipt.trades,receipt.filled_units),(0,0),"benchmark bid unexpectedly matched");
+                    let cancel=MarketCommand{request_id:format!("perf-cancel-{clients:02}-{i:05}-{cycle:05}"),
+                        action:MarketAction::Cancel{order_id:receipt.order_id}};
+                    let t=Instant::now();
+                    let cancelled=s.market_command(a,&cancel).await.expect("fresh benchmark cancellation");
+                    out.cancel.push(micros(t.elapsed()));
+                    out.roundtrip.push(micros(pair_start.elapsed()));
+                    assert_eq!(cancelled.order_id,receipt.order_id);
+                    if cycle==0{out.replays.push(Replay{subject:a.clone(),command,receipt});}
+                }
+            }
+            out
+        }));
+    }
+    let mut out=Writes{create:vec![],cancel:vec![],roundtrip:vec![],replays:vec![]};
+    for task in tasks{
+        let r=task.await.unwrap();
+        out.create.extend(r.create);out.cancel.extend(r.cancel);
+        out.roundtrip.extend(r.roundtrip);out.replays.extend(r.replays);
+    }
+    let n=subjects.len()*cycles;
+    assert_eq!((out.create.len(),out.cancel.len(),out.roundtrip.len()),(n,n,n));
+    assert_eq!(out.replays.len(),subjects.len());
+    (out,start.elapsed())
+}
+
+async fn replay(s:&Storage,entries:Arc<Vec<Replay>>,clients:usize,n:usize)->(Vec<u64>,Duration){
+    let start=Instant::now();
+    let mut tasks=Vec::new();
+    for worker in 0..clients{
+        let s=s.clone();let entries=entries.clone();
+        tasks.push(tokio::spawn(async move{
+            let mut timings=Vec::new();
+            for i in (worker..n).step_by(clients){
+                let r=&entries[i%entries.len()];
+                let t=Instant::now();
+                let actual=s.market_command(&r.subject,&r.command).await.expect("benchmark replay");
+                timings.push(micros(t.elapsed()));
+                assert_eq!(actual,r.receipt,"replay must return exact earlier receipt");
+            }
+            timings
+        }));
+    }
+    let mut all=Vec::new();for task in tasks{all.extend(task.await.unwrap());}
+    assert_eq!(all.len(),n);
+    (all,start.elapsed())
+}
+
+async fn cash_snapshot(p:&PgPool)->(Vec<(i64,i64)>,Vec<(i64,i64)>,i64,i64,i64){
+    let wallets=sqlx::query_as("SELECT character_id,balance_minor FROM dao.wallets ORDER BY character_id").fetch_all(p).await.unwrap();
+    let open=sqlx::query_as("SELECT id,reserved_minor FROM dao.market_orders WHERE status='open' ORDER BY id").fetch_all(p).await.unwrap();
+    let treasury=sqlx::query_scalar("SELECT market_treasury_minor FROM dao.world WHERE id=1").fetch_one(p).await.unwrap();
+    let trades=sqlx::query_scalar("SELECT count(*) FROM dao.market_trades").fetch_one(p).await.unwrap();
+    let moves=sqlx::query_scalar("SELECT count(*) FROM dao.inventory_movements").fetch_one(p).await.unwrap();
+    (wallets,open,treasury,trades,moves)
+}
+
+pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
+    assert!(!subjects.is_empty());
+    let fixture:bool=sqlx::query_scalar("SELECT current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL")
+        .fetch_one(p).await.unwrap();
+    assert!(fixture,"performance phase requires disposable playtest world");
+    // Make planner statistics representative of this populated fixture,
+    // not the initial empty migration. No production query changes.
+    sqlx::query("ANALYZE").execute(p).await.unwrap();
+    let (orders,open,trades,batches,plantings): (i64,i64,i64,i64,i64)=sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dao.market_orders),
+          (SELECT count(*) FROM dao.market_orders WHERE status='open'),
+          (SELECT count(*) FROM dao.market_trades),
+          (SELECT count(*) FROM dao.inventory_batches),
+          (SELECT count(*) FROM dao.plantings)"
+    ).fetch_one(p).await.unwrap();
+    let at:i64=sqlx::query_scalar("SELECT dao.game_second()").fetch_one(p).await.unwrap();
+    println!("PERF_DATASET humans={} orders={orders} open={open} trades={trades} batches={batches} plantings={plantings} game_second={at} pool=8",subjects.len());
+    let mut out=BufWriter::new(std::fs::File::create(path).unwrap());
+    writeln!(out,"actors,phase,clients,samples,errors,wall_ms,ops_per_second,mean_us,p50_us,p95_us,p99_us,min_us,max_us").unwrap();
+    let actors=subjects.len();
+    let subjects=Arc::new(subjects.to_vec());
+    let n=actors.max(256);
+    // Warm up each query shape before measuring. Distinct actors, real
+    // historical lots/orders, no cache of responses in the application.
+    for phase in READS{for a in subjects.iter().take(8){read(s,a,phase).await.unwrap();}}
+    for phase in READS{for clients in LEVELS{
+        let (samples,wall)=read_phase(s,subjects.clone(),phase,clients,n).await;
+        report(&mut out,actors,phase,clients,samples,wall);
+    }}
+    let mut eligible=Vec::new();
+    for a in subjects.iter(){
+        let v=s.market(a,"rice").await.unwrap();
+        if v.available_minor>=1&&v.own_open.len()<32{eligible.push(a.clone());}
+    }
+    assert!(!eligible.is_empty(),"no eligible benchmark writers");
+    println!("PERF_WRITERS eligible={} excluded={}",eligible.len(),actors-eligible.len());
+    let eligible=Arc::new(eligible);
+    let before=cash_snapshot(p).await;
+    let mut levels=LEVELS.map(|n|n.min(eligible.len())).to_vec();
+    levels.dedup();
+    let mut entries=Vec::new();
+    let mut pairs=0usize;
+    for clients in levels{
+        let cycles=128usize.div_ceil(eligible.len()).max(1);
+        let (r,wall)=writes(s,eligible.clone(),clients,cycles).await;
+        pairs+=r.roundtrip.len();
+        // Create/cancel share the same phase wall. Their individual rates
+        // are counts/whole-phase duration, not isolated single-call rates.
+        report(&mut out,eligible.len(),"market_create",clients,r.create,wall);
+        report(&mut out,eligible.len(),"market_cancel",clients,r.cancel,wall);
+        report(&mut out,eligible.len(),"market_create_cancel_pair",clients,r.roundtrip,wall);
+        entries.extend(r.replays);
+        assert_eq!(cash_snapshot(p).await,before,"create/cancel must conserve exact participant cash and open orders");
+    }
+    let entries=Arc::new(entries);
+    for clients in LEVELS{
+        let (samples,wall)=replay(s,entries.clone(),clients,n).await;
+        report(&mut out,eligible.len(),"market_exact_replay",clients,samples,wall);
+    }
+    assert_eq!(cash_snapshot(p).await,before,"replay must not change cash, orders, trades or lots");
+    let (orders,commands):(i64,i64)=sqlx::query_as(
+       "SELECT (SELECT count(*) FROM dao.market_orders o JOIN dao.market_commands c ON c.order_id=o.id
+         WHERE c.request_id LIKE 'perf-buy-%' AND o.status='cancelled'),
+        (SELECT count(*) FROM dao.market_commands WHERE request_id LIKE 'perf-%')")
+       .fetch_one(p).await.unwrap();
+    assert_eq!(orders,pairs as i64);assert_eq!(commands,(2*pairs) as i64);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
+    println!("PERF_COMPLETE storage actors={actors} writers={} read_samples_per_phase={n} pairs={pairs} replay_samples={} errors=0",
+        eligible.len(),n*LEVELS.len());
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn nearest_rank(){
+        let values=(1..=100).collect::<Vec<_>>();
+        assert_eq!((percentile(&values,50),percentile(&values,95),percentile(&values,99)),(50,95,99));
+        assert_eq!(percentile(&[1,2,3],95),3);
+        assert_eq!(percentile(&[7],99),7);
+    }
+}

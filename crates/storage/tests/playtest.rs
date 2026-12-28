@@ -12,6 +12,9 @@ use dao_storage::{Storage,StorageError};
 use sqlx::PgPool;
 use std::{collections::BTreeMap,io::{Write,BufWriter},time::Instant};
 
+#[path="support/perf.rs"]
+mod perf;
+
 const START:i64=22_000*DAY_SECONDS;
 const VISIT:i64=6*3600;
 const CONCURRENCY:usize=8;
@@ -695,5 +698,15 @@ async fn real_economy_playtest(){
         WHERE trade_id=(SELECT min(trade_id) FROM playtest_fixture.fiscal_rebates)")
         .execute(&p).await.is_err()||count==0,"rebates must be immutable");
     audit(&p).await;
+    // Performance is an opt-in phase AFTER the economic checkpoint and
+    // restart audit. Do not mix these measurements with economic outcomes.
+    if std::env::var("DAO_PLAYTEST_PERF").as_deref()==Ok("1"){
+        assert_eq!(fiscal,Fiscal::Baseline);
+        assert_eq!(npc_policy,dao_engine::npc::Policy::Baseline);
+        assert!(!carrier_enabled,"performance fixture uses baseline economy");
+        let subjects=players.iter().map(|p|p.subject.clone()).collect::<Vec<_>>();
+        perf::run(&restart,&p,&subjects,&path.with_extension("perf.csv")).await;
+        audit(&p).await;
+    }
     println!("PLAYTEST COMPLETE requested={requested} days={days} accepted={} rejected={} report={report}",counts.accepted,counts.rejected);
 }
