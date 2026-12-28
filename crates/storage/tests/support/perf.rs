@@ -180,6 +180,27 @@ struct Mixed{
     create:Vec<u64>,
     cancel:Vec<u64>,
     pair:Vec<u64>,
+    create_stages:[Vec<u64>;3],
+    cancel_stages:[Vec<u64>;3],
+}
+
+async fn mixed_command(s:&Storage,a:&Subject,cmd:&MarketCommand)
+    ->Result<(MarketReceipt,Option<[u64;3]>),StorageError>{
+    #[cfg(feature="perf-reference")]
+    {
+        let (receipt,stages)=s.market_command_profiled(a,cmd).await?;
+        Ok((receipt,Some(stages)))
+    }
+    #[cfg(not(feature="perf-reference"))]
+    {
+        Ok((s.market_command(a,cmd).await?,None))
+    }
+}
+
+fn record_stages(dest:&mut [Vec<u64>;3],stages:Option<[u64;3]>){
+    if let Some(stages)=stages{
+        for (samples,us) in dest.iter_mut().zip(stages){samples.push(us);}
+    }
 }
 
 async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<Subject>>,out:&mut impl Write,at:i64){
@@ -213,16 +234,18 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
                             action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1},
                         };
                         let pair_start=Instant::now();
-                        let receipt=s.market_command(a,&command).await.expect("mixed bid");
+                        let (receipt,stages)=mixed_command(&s,a,&command).await.expect("mixed bid");
                         m.create.push(micros(pair_start.elapsed()));
+                        record_stages(&mut m.create_stages,stages);
                         assert_eq!((receipt.trades,receipt.filled_units),(0,0),"mixed bid unexpectedly matched");
                         let command=MarketCommand{
                             request_id:format!("mixed-cancel-{clients}-{worker}-{cycle}"),
                             action:MarketAction::Cancel{order_id:receipt.order_id},
                         };
                         let t=Instant::now();
-                        let cancelled=s.market_command(a,&command).await.expect("mixed cancellation");
+                        let (cancelled,stages)=mixed_command(&s,a,&command).await.expect("mixed cancellation");
                         m.cancel.push(micros(t.elapsed()));
+                        record_stages(&mut m.cancel_stages,stages);
                         m.pair.push(micros(pair_start.elapsed()));
                         assert_eq!(cancelled.order_id,receipt.order_id);
                     }else{
@@ -247,6 +270,8 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
             m.create.extend(r.create);
             m.cancel.extend(r.cancel);
             m.pair.extend(r.pair);
+            for (dest,src) in m.create_stages.iter_mut().zip(r.create_stages){dest.extend(src);}
+            for (dest,src) in m.cancel_stages.iter_mut().zip(r.cancel_stages){dest.extend(src);}
         }
         let wall=start.elapsed();
         let reads=m.reads.iter().map(Vec::len).sum::<usize>();
@@ -259,6 +284,16 @@ async fn mixed(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<
         report(out,subjects.len(),"mixed_market_create",clients,m.create,wall);
         report(out,subjects.len(),"mixed_market_cancel",clients,m.cancel,wall);
         report(out,subjects.len(),"mixed_market_create_cancel_pair",clients,m.pair,wall);
+        // Profile rows are components of the same commands, not additional
+        // operations. Their rates therefore must not be added to throughput.
+        for (operation,stages) in [("create",m.create_stages),("cancel",m.cancel_stages)]{
+            for (stage,samples) in ["checkout_begin","advisory_lock","work_commit"].iter().zip(stages){
+                if cfg!(feature="perf-reference"){assert_eq!(samples.len(),pairs);}
+                if !samples.is_empty(){
+                    report(out,subjects.len(),&format!("profile_market_{operation}_{stage}"),clients,samples,wall);
+                }
+            }
+        }
         total_pairs+=pairs;
         assert_eq!(cash_snapshot(p).await,before,"mixed traffic changed cash, open orders, trades or inventory movements");
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT dao.game_second()").fetch_one(p).await.unwrap(),at);
