@@ -344,6 +344,13 @@ async fn pending_background(p:&PgPool,at:i64)->(i64,i64,i64){
 // mutate real state. Measure progress during contention, then drain and
 // require correctness. This is not a controlled comparison of gate modes.
 #[cfg(feature="perf-reference")]
+fn background_request_id(action:&str,worker:usize,cycle:usize)->String{
+    let id=format!("bg-{action}-{worker:03}-{cycle:012}");
+    assert!(dao_engine::farm::valid_request_id(&id));
+    id
+}
+
+#[cfg(feature="perf-reference")]
 async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eligible:Arc<Vec<Subject>>,out:&mut impl Write,at:i64){
     if subjects.len()<900{return;}
     let due_at:i64=sqlx::query_scalar("SELECT max(next_due) FROM dao.npc_agents")
@@ -361,12 +368,13 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     }
     assert_eq!(funded.len(),32);
     let funded=Arc::new(funded);
-    let gate=Arc::new(tokio::sync::Mutex::new(()));
+    // PERF-05 rejected the single pre-pool gate. Measure the actual
+    // ungated production transaction path under background contention.
     let start=Instant::now()+Duration::from_millis(200);
     let deadline=start+Duration::from_secs(20);
     let mut tasks=Vec::new();
     for worker in 0..128usize{
-        let s=s.clone();let subjects=subjects.clone();let funded=funded.clone();let gate=gate.clone();
+        let s=s.clone();let subjects=subjects.clone();let funded=funded.clone();
         tasks.push(tokio::spawn(async move{
             let(mut reads,mut buys,mut cancels,mut closed,mut rejected)=(0usize,0usize,0usize,0usize,0usize);
             let mut timings=[Vec::new(),Vec::new()];
@@ -375,19 +383,19 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
             while Instant::now()<deadline{
                 if worker<32{
                     let a=&funded[worker];
-                    let cmd=MarketCommand{request_id:format!("bg-buy-{worker}-{cycle}"),
+                    let cmd=MarketCommand{request_id:background_request_id("buy",worker,cycle),
                         action:MarketAction::Buy{item_code:"rice".into(),quantity:1,limit_minor:1}};
                     let t=Instant::now();
-                    match mixed_command(&s,a,&cmd,Some(gate.as_ref())).await{
-                        Ok((r,_))=>{
+                    match s.market_command(a,&cmd).await{
+                        Ok(r)=>{
                             buys+=1;
                             if r.filled_units==1{closed+=1;}
                             else{
                                 assert_eq!(r.filled_units,0);
-                                let cmd=MarketCommand{request_id:format!("bg-cancel-{worker}-{cycle}"),
+                                let cmd=MarketCommand{request_id:background_request_id("cancel",worker,cycle),
                                     action:MarketAction::Cancel{order_id:r.order_id}};
-                                match mixed_command(&s,a,&cmd,Some(gate.as_ref())).await{
-                                    Ok((_,_))=>cancels+=1,
+                                match s.market_command(a,&cmd).await{
+                                    Ok(_)=>cancels+=1,
                                     Err(StorageError::OrderClosed)=>closed+=1,
                                     Err(e)=>panic!("background cancel: {e:?}"),
                                 }
@@ -439,8 +447,8 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     assert!(reads>0&&buys>0&&attempts>0);
     assert_eq!(buys,cancels+closed);
     let [read_samples,write_samples]=timings;
-    report(out,subjects.len(),"background_gated_read",128,read_samples,wall);
-    report(out,subjects.len(),"background_gated_bid_cycle",128,write_samples,wall);
+    report(out,subjects.len(),"background_reference_read",128,read_samples,wall);
+    report(out,subjects.len(),"background_reference_bid_cycle",128,write_samples,wall);
     let during=pending_background(p,next).await;
     assert_eq!(initial.0-during.0,turns as i64);
     println!("PERF_BACKGROUND clients=128 reads={reads} buys={buys} cancels={cancels} filled_or_closed={closed} business_rejected={rejected} attempts={attempts} npc_due_before={} npc_turns={turns} npc_due_after={} expired={expired} deliveries={deliveries} scheduled_events={events} expired_before={} expired_after={} shipments_before={} shipments_after={} first_npc_us={} last_npc_us={} wall_ms={:.3}",
@@ -568,6 +576,19 @@ pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(feature="perf-reference")]
+    #[test]
+    fn background_ids_are_valid_and_unique(){
+        let mut ids=std::collections::HashSet::new();
+        for action in ["buy","cancel"]{
+            for worker in [0,31,127]{
+                for cycle in [0,1,100,usize::MAX]{
+                    assert!(ids.insert(background_request_id(action,worker,cycle)));
+                }
+            }
+        }
+    }
+
     #[test]fn nearest_rank(){
         let values=(1..=100).collect::<Vec<_>>();
         assert_eq!((percentile(&values,50),percentile(&values,95),percentile(&values,99)),(50,95,99));
