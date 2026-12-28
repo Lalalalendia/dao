@@ -31,9 +31,17 @@ impl Storage{
     /// events. Skip missed calendar slots after downtime, never backdate a
     /// newly announced catastrophe. Existing events always remain effective.
     pub async fn disaster_schedule(&self)->Result<usize,StorageError>{
+        self.disaster_schedule_with_lock(false).await
+    }
+
+    #[cfg(feature="perf-reference")]
+    pub async fn disaster_schedule_perf_wait(&self)->Result<usize,StorageError>{
+        self.disaster_schedule_with_lock(true).await
+    }
+
+    async fn disaster_schedule_with_lock(&self,wait:bool)->Result<usize,StorageError>{
         let mut tx=self.pool.begin().await?;
-        let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(3419325)")
-            .fetch_one(&mut *tx).await?;
+        let locked=super::market::background_lock(&mut tx,wait).await?;
         if !locked{return Ok(0);}
         let at=now(&mut tx).await?;
         sqlx::query("INSERT INTO dao.disaster_calendar(id,next_cycle,next_warning) VALUES(1,0,$1)
