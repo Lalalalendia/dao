@@ -181,8 +181,16 @@ def run(browser):
 
     # NPC worker is disabled in this deterministic browser fixture.
     # All market orders below are genuine and have no counterparties.
+    market_reads = []
+    def record_market_read(req):
+        if req.method == "GET" and "/api/v1/" in req.url:
+            market_reads.append(req.url.split("/api/v1/", 1)[1])
+    page.on("request", record_market_read)
     open_private("/market", "#open", "Биржа обновлена")
     expect(page.locator("#overview tr")).to_have_count(12)
+    page.remove_listener("request", record_market_read)
+    assert market_reads == ["market/refresh?item_code=rice"], market_reads
+    print("BROWSER_OK market screen loaded in exactly one authenticated API request")
     rice = next(x for x in api("/api/v1/market/overview")["items"] if x["item_code"] == "rice")
     assert rice["stock_units"] == 3
     page.locator('#overview tr[data-item="wheat"] button').click()

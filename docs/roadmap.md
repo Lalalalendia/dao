@@ -23,6 +23,7 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-CARRIER-01 | Optional paid expedition of real shipments using existing freight and shared labor | Real accelerated delivery, escrow, one payment or refund, no own trade or minting; annual income comparison |
 | DAO-PLAYTEST-01C | Market overview and automated real-browser gameplay | Directional book, expiry, auth, responsive layout and browser commands against disposable PostgreSQL |
 | DAO-PERF-01 | Release-mode populated PostgreSQL and localhost HTTP latency baseline | 1/10/100/986 admitted humans, 1/8/32 concurrent workers, P50/P95/P99, throughput, exact conservation |
+| DAO-PERF-02 | One consistent market screen transaction; split directional bid/ask query | Exact same-fixture read equivalence, P95/P99 and throughput A/B, full browser regression |
 | DAO-PLAYTEST-01D | Human playtest, measured bottleneck corrections and remaining economy balance | Real feedback, repeatable performance comparison, sustainable income evidence |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 

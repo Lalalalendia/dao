@@ -95,3 +95,13 @@ pub struct MarketOverview {
     pub region:String,
     pub items:Vec<ItemOverview>,
 }
+
+/// Consistent first-page market screen.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct MarketRefresh {
+    pub book:MarketView,
+    pub warehouse:crate::inventory::InventoryView,
+    pub overview:MarketOverview,
+    pub trades:Vec<TradeView>,
+    pub delivery:Vec<ShipmentView>,
+}

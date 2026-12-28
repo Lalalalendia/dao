@@ -15,3 +15,6 @@ tokio.workspace = true
 [features]
 # Disposable integration experiments only; the server always uses baseline.
 npc-experiment = []
+
+# Exact old read query, only for controlled performance comparisons.
+perf-reference = []

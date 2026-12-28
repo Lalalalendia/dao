@@ -39,11 +39,13 @@ async fn read(store:&Storage,a:&Subject,phase:&str)->Result<(),StorageError>{
         "market_overview"=>{assert_eq!(store.market_overview(a).await?.items.len(),12);}
         "market_trades"=>{drop(store.market_trades(a).await?);}
         "shipments"=>{drop(store.shipments(a).await?);}
-        "market_refresh"=>{
-            // Same five concurrent storage reads as the browser's
-            // refresh; one sample measures the whole logical refresh.
+        "market_refresh"=>{assert_eq!(store.market_refresh(a,"rice").await?.overview.items.len(),12);}
+        #[cfg(feature="perf-reference")]
+        "market_overview_reference"=>{assert_eq!(store.market_overview_reference(a).await?.items.len(),12);}
+        #[cfg(feature="perf-reference")]
+        "market_refresh_reference"=>{
             let (book,overview,stock,trades,shipments)=tokio::try_join!(
-                store.market(a,"rice"),store.market_overview(a),store.inventory(a,0),
+                store.market(a,"rice"),store.market_overview_reference(a),store.inventory(a,0),
                 store.market_trades(a),store.shipments(a))?;
             assert_eq!(overview.items.len(),12);
             drop((book,overview,stock,trades,shipments));
@@ -194,6 +196,35 @@ pub(super) async fn run(s:&Storage,p:&PgPool,subjects:&[Subject],path:&Path){
         let (samples,wall)=read_phase(s,subjects.clone(),phase,clients,n).await;
         report(&mut out,actors,phase,clients,samples,wall);
     }}
+    // Frozen clock, no concurrent writers: assert full value equality.
+    #[cfg(feature="perf-reference")]
+    {
+        for a in subjects.iter(){
+            let v=s.market_refresh(a,"rice").await.unwrap();
+            assert_eq!(v.book,s.market(a,"rice").await.unwrap());
+            assert_eq!(v.overview,s.market_overview_reference(a).await.unwrap());
+            assert_eq!(v.warehouse,s.inventory(a,0).await.unwrap());
+            assert_eq!(v.trades,s.market_trades(a).await.unwrap());
+            assert_eq!(v.delivery,s.shipments(a).await.unwrap());
+        }
+        println!("PERF_EQUIVALENCE actors={actors} full_refresh=exact");
+        // Same runner, dataset and pool. Alternate ordering per concurrency.
+        for clients in LEVELS{
+            for phase in ["market_overview_reference","market_overview","market_refresh_reference","market_refresh"]{
+                for a in subjects.iter().take(8){read(s,a,phase).await.unwrap();}
+            }
+            let phases=if clients==8{
+                ["market_overview","market_overview_reference","market_refresh","market_refresh_reference"]
+            }else{
+                ["market_overview_reference","market_overview","market_refresh_reference","market_refresh"]
+            };
+            for phase in phases{
+                let (samples,wall)=read_phase(s,subjects.clone(),phase,clients,n).await;
+                let label=format!("ab_{phase}");
+                report(&mut out,actors,&label,clients,samples,wall);
+            }
+        }
+    }
     let mut eligible=Vec::new();
     for a in subjects.iter(){
         let v=s.market(a,"rice").await.unwrap();

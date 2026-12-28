@@ -26,6 +26,7 @@ GETS = {
     "ledger": "/api/v1/storage/ledger",
     "market_book": "/api/v1/market?item_code=rice",
     "market_overview": "/api/v1/market/overview",
+    "market_refresh": "/api/v1/market/refresh?item_code=rice",
     "market_trades": "/api/v1/market/trades",
     "shipments": "/api/v1/market/shipments",
     "world_tiles": "/api/v1/world/tiles?x=0&y=25&width=20&height=20",

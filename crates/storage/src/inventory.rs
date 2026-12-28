@@ -125,31 +125,9 @@ impl Storage {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
         let id=actor(&mut tx,subject,false).await?;
         let at=now(&mut tx).await?;
-        let labor_used:i32=sqlx::query_scalar("SELECT used FROM dao.farm_labor WHERE character_id=$1 AND day_number=$2")
-            .bind(id).bind(day_number(at)).fetch_optional(&mut *tx).await?.unwrap_or(0);
-        let stock=sqlx::query_as::<_,(String,i64,i64,i64,i64)>(
-            "SELECT item_code,
-             COALESCE(sum(quantity-reserved_units) FILTER(WHERE available_at IS NULL AND (expires_at IS NULL OR expires_at>to_timestamp($2::bigint))),0),
-             COALESCE(sum(quantity-reserved_units) FILTER(WHERE available_at IS NULL AND expires_at<=to_timestamp($2::bigint)),0),
-             COALESCE(sum(reserved_units),0),
-             COALESCE(sum(quantity) FILTER(WHERE available_at IS NOT NULL),0)
-             FROM dao.inventory_batches WHERE character_id=$1 GROUP BY item_code ORDER BY item_code"
-        ).bind(id).bind(at).fetch_all(&mut *tx).await?.into_iter()
-            .map(|(item_code,usable_units,expired_units,reserved_units,transit_units)|ItemBalance{item_code,usable_units,expired_units,reserved_units,transit_units}).collect();
-        let mut batches=sqlx::query_as::<_,(i64,String,i32,i64,Option<i64>,String,bool,i32,Option<i64>)>(
-            "SELECT id,item_code,quantity,floor(extract(epoch FROM created_at))::bigint,
-             ceil(extract(epoch FROM expires_at))::bigint,origin,
-             COALESCE(expires_at<=to_timestamp($2::bigint),false),reserved_units,available_at
-             FROM dao.inventory_batches WHERE character_id=$1 AND id>$3 ORDER BY id LIMIT $4"
-        ).bind(id).bind(at).bind(after_id).bind(PAGE_SIZE+1).fetch_all(&mut *tx).await?.into_iter()
-            .map(|(batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units,available_at)|
-                BatchView{batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units,available_at})
-            .collect::<Vec<_>>();
-        let has_next=batches.len()>PAGE_SIZE as usize;
-        batches.truncate(PAGE_SIZE as usize);
-        let next_after_id=if has_next {batches.last().map(|x|x.batch_id)} else {None};
+        let view=inventory_view_tx(&mut tx,id,at,after_id).await?;
         tx.commit().await?;
-        Ok(InventoryView{server_unix_seconds:at,labor_used,labor_limit:DAILY_LABOR,stock,batches,next_after_id})
+        Ok(view)
     }
 
     pub async fn inventory_ledger(&self,subject:&Subject,after_id:i64)->Result<MovementPage,StorageError> {
@@ -168,6 +146,34 @@ impl Storage {
         tx.commit().await?;
         Ok(MovementPage{movements,next_after_id})
     }
+}
+
+/// Read-only inventory view; caller supplies the authorized actor and snapshot time.
+pub(super) async fn inventory_view_tx(tx:&mut Tx<'_>,id:i64,at:i64,after_id:i64)->Result<InventoryView,StorageError>{
+    let labor_used:i32=sqlx::query_scalar("SELECT used FROM dao.farm_labor WHERE character_id=$1 AND day_number=$2")
+        .bind(id).bind(day_number(at)).fetch_optional(&mut **tx).await?.unwrap_or(0);
+    let stock=sqlx::query_as::<_,(String,i64,i64,i64,i64)>(
+        "SELECT item_code,
+         COALESCE(sum(quantity-reserved_units) FILTER(WHERE available_at IS NULL AND (expires_at IS NULL OR expires_at>to_timestamp($2::bigint))),0),
+         COALESCE(sum(quantity-reserved_units) FILTER(WHERE available_at IS NULL AND expires_at<=to_timestamp($2::bigint)),0),
+         COALESCE(sum(reserved_units),0),
+         COALESCE(sum(quantity) FILTER(WHERE available_at IS NOT NULL),0)
+         FROM dao.inventory_batches WHERE character_id=$1 GROUP BY item_code ORDER BY item_code"
+    ).bind(id).bind(at).fetch_all(&mut **tx).await?.into_iter()
+        .map(|(item_code,usable_units,expired_units,reserved_units,transit_units)|ItemBalance{item_code,usable_units,expired_units,reserved_units,transit_units}).collect();
+    let mut batches=sqlx::query_as::<_,(i64,String,i32,i64,Option<i64>,String,bool,i32,Option<i64>)>(
+        "SELECT id,item_code,quantity,floor(extract(epoch FROM created_at))::bigint,
+         ceil(extract(epoch FROM expires_at))::bigint,origin,
+         COALESCE(expires_at<=to_timestamp($2::bigint),false),reserved_units,available_at
+         FROM dao.inventory_batches WHERE character_id=$1 AND id>$3 ORDER BY id LIMIT $4"
+    ).bind(id).bind(at).bind(after_id).bind(PAGE_SIZE+1).fetch_all(&mut **tx).await?.into_iter()
+        .map(|(batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units,available_at)|
+            BatchView{batch_id,item_code,quantity,created_at,expires_at,origin,expired,reserved_units,available_at})
+        .collect::<Vec<_>>();
+    let has_next=batches.len()>PAGE_SIZE as usize;
+    batches.truncate(PAGE_SIZE as usize);
+    let next_after_id=if has_next {batches.last().map(|x|x.batch_id)} else {None};
+    Ok(InventoryView{server_unix_seconds:at,labor_used,labor_limit:DAILY_LABOR,stock,batches,next_after_id})
 }
 
 /// Caller owns the character lock; market calls also own the market advisory lock.
