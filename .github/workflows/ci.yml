@@ -132,6 +132,8 @@ jobs:
         env:
           DAO_MULTI_HTTP_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_multi_http_test
         run: python3 -u scripts/multi_http_smoke.py
+      - name: Persistent local pilot lifecycle (isolated Docker volume)
+        run: python3 -u scripts/local_pilot_smoke.py
       - name: NPC-enabled HTTP server
         shell: bash
         env:
