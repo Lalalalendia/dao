@@ -403,7 +403,8 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     // supervisor sequence fixed; change only background lock acquisition.
     // The old try-lock scenario remains reproducible on a fresh fixture.
     let wait=std::env::var("DAO_PERF_BACKGROUND_TRY").as_deref()!=Ok("1");
-    let mode=if wait{"bounded_wait"}else{"reference"};
+    let scheduled=wait&&std::env::var("DAO_PERF_BACKGROUND_SUPERVISOR").as_deref()!=Ok("1");
+    let mode=if scheduled{"scheduled"}else if wait{"bounded_wait"}else{"reference"};
     if wait{
         // Intentionally hold the actual market lock before starting traffic.
         // Each candidate API must return normally after timeout, roll back,
@@ -473,6 +474,24 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
             let mut first_turn=None;let mut last_turn=None;
             let mut bg_timings=[Vec::new(),Vec::new(),Vec::new()];
             tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+            if scheduled{
+                // Exactly one server sweep: the next real tick is at 30 s,
+                // outside this 20 s foreground workload.
+                let offset=micros(start.elapsed());
+                let t=Instant::now();
+                let r=s.background_tick(true,true).await;
+                let elapsed=micros(t.elapsed());
+                assert!(r.errors.is_empty(),"{:?}",r.errors);
+                assert!(r.npc_attempts<=14&&r.market_attempts<=8&&r.land_attempts<=4&&r.disaster_attempts<=1);
+                let turns=r.npc_completed_us.len();
+                let in_window=r.npc_completed_us.iter().filter(|&&us|offset+us<=20_000_000).count();
+                assert!(turns>0,"server scheduler made no NPC progress");
+                println!("PERF_SCHEDULER elapsed_ms={} npc={turns} npc_attempts={} npc_in_window={in_window} market_attempts={} land_attempts={} disaster_attempts={} expired={} deliveries={} lock_timeouts={} budget_exhausted={}",
+                    r.elapsed_ms,r.npc_attempts,r.market_attempts,r.land_attempts,r.disaster_attempts,r.expired,r.deliveries,r.lock_timeouts,r.budget_exhausted);
+                let first=r.npc_completed_us.first().map(|&v|offset+v);
+                let last=r.npc_completed_us.last().map(|&v|offset+v);
+                return (1,turns,in_window,r.expired,r.deliveries,r.events,first,last,[vec![elapsed],Vec::new(),Vec::new()]);
+            }
             while Instant::now()<deadline{
                 attempts+=1;
                 let t=Instant::now();
@@ -510,9 +529,15 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     let [read_samples,write_samples]=timings;
     report(out,subjects.len(),&format!("background_{mode}_read"),128,read_samples,wall);
     report(out,subjects.len(),&format!("background_{mode}_bid_cycle"),128,write_samples,wall);
-    for (phase,samples) in ["npc_step","maintenance","disaster"].iter().zip(bg_timings){
-        assert_eq!(samples.len(),attempts);
-        report(out,subjects.len(),&format!("background_{mode}_{phase}"),128,samples,wall);
+    if scheduled{
+        let [samples,_,_]=bg_timings;
+        assert_eq!(samples.len(),1);
+        report(out,subjects.len(),"background_scheduled_tick",128,samples,wall);
+    }else{
+        for (phase,samples) in ["npc_step","maintenance","disaster"].iter().zip(bg_timings){
+            assert_eq!(samples.len(),attempts);
+            report(out,subjects.len(),&format!("background_{mode}_{phase}"),128,samples,wall);
+        }
     }
     let during=pending_background(p,next).await;
     assert_eq!(initial.0-during.0,turns as i64);
@@ -532,6 +557,17 @@ async fn background_progress(s:&Storage,p:&PgPool,subjects:Arc<Vec<Subject>>,eli
     s.disaster_schedule().await.unwrap();
     assert_eq!(pending_background(p,next).await,(0,0,0),"background work failed to drain");
     assert_eq!(drained as i64,during.0);
+    if scheduled{
+        // A second sweep on an already drained, frozen fixture must not
+        // replay NPC turns, deliveries, expirations or money movements.
+        let before=cash_snapshot(p).await;
+        let r=s.background_tick(true,true).await;
+        assert!(r.errors.is_empty()&&r.npc_completed_us.is_empty());
+        assert_eq!((r.expired,r.deliveries,r.lock_timeouts),(0,0,0));
+        assert_eq!(cash_snapshot(p).await,before);
+        assert_eq!(pending_background(p,next).await,(0,0,0));
+        println!("PERF_SCHEDULER_REPLAY no_duplicate_work=ok");
+    }
     println!("PERF_BACKGROUND_COMPLETE mode={mode} npc_drained_after_load={drained} remaining=0 unexpected_errors=0");
 }
 
