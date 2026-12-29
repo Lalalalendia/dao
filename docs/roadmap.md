@@ -24,6 +24,9 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-PLAYTEST-01C | Market overview and automated real-browser gameplay | Directional book, expiry, auth, responsive layout and browser commands against disposable PostgreSQL |
 | DAO-PERF-01 | Release-mode populated PostgreSQL and localhost HTTP latency baseline | 1/10/100/986 admitted humans, 1/8/32 concurrent workers, P50/P95/P99, throughput, exact conservation |
 | DAO-PERF-02 | One consistent market screen transaction; split directional bid/ask query | Exact same-fixture read equivalence, P95/P99 and throughput A/B, full browser regression |
+| DAO-PERF-03–07 | Mixed-load baseline, lock profiling, rejected single gate, equal-capacity pools and background progress | Recorded experiments; shared pool remains default |
+| DAO-PERF-08–09 | Queued background advisory lock, 500 ms lock timeout | 14/14 NPC turns during saturated test; real PostgreSQL timeout/rollback/reuse tests |
+| DAO-PERF-10 | Server background sweep with bounded advisory wait, interleaved queues and soft budget | Exact scheduler under mixed load, bounded attempts, no replay, full CI before acceptance |
 | DAO-PLAYTEST-01D | Human playtest, measured bottleneck corrections and remaining economy balance | Real feedback, repeatable performance comparison, sustainable income evidence |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 

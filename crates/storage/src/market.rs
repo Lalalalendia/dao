@@ -7,8 +7,8 @@ use sqlx::{Postgres,Transaction};
 
 type Tx<'a> = Transaction<'a,Postgres>;
 
-// Background tasks keep the existing nonblocking behavior by default.
-// Only the test candidate waits, and only for the advisory lock itself.
+// Explicit single-step calls keep their existing nonblocking behavior.
+// The server scheduler waits only for the advisory lock itself.
 // A lock timeout aborts the transaction: callers MUST roll back on false.
 // Restore the previous transaction setting before doing any business work.
 pub(super) async fn background_lock(tx:&mut Tx<'_>,wait:bool)->Result<bool,StorageError>{
@@ -391,18 +391,19 @@ impl Storage {
     /// Bounded, restart-safe maintenance. All instances use the same lock;
     /// a busy market is skipped, rather than queued behind another worker.
     pub async fn market_maintenance(&self)->Result<(usize,usize),StorageError>{
-        self.market_maintenance_with_lock(false).await
+        Ok(self.market_maintenance_with_lock(false).await?.unwrap_or((0,0)))
     }
 
     #[cfg(feature="perf-reference")]
     pub async fn market_maintenance_perf_wait(&self)->Result<(usize,usize),StorageError>{
-        self.market_maintenance_with_lock(true).await
+        Ok(self.market_maintenance_with_lock(true).await?.unwrap_or((0,0)))
     }
 
-    async fn market_maintenance_with_lock(&self,wait:bool)->Result<(usize,usize),StorageError>{
+    // None means lock not acquired, distinct from an empty successful batch.
+    pub(super) async fn market_maintenance_with_lock(&self,wait:bool)->Result<Option<(usize,usize)>,StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=background_lock(&mut tx,wait).await?;
-        if !locked{tx.rollback().await?;return Ok((0,0));}
+        if !locked{tx.rollback().await?;return Ok(None);}
         let at=now(&mut tx).await?;
         let expired=sqlx::query_as::<_,Order>(&format!(
             "SELECT {COLS} FROM dao.market_orders WHERE status='open' AND expires_at<=$1 ORDER BY expires_at,id LIMIT 32"))
@@ -436,7 +437,7 @@ impl Storage {
             super::carrier::settle(&mut tx,trade,!spoiled,at).await?;
         }
         tx.commit().await?;
-        Ok((expired.len(),due.len()))
+        Ok(Some((expired.len(),due.len())))
     }
 
     pub async fn shipments(&self,subject:&Subject)->Result<Vec<ShipmentView>,StorageError>{

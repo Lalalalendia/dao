@@ -31,18 +31,18 @@ impl Storage{
     /// events. Skip missed calendar slots after downtime, never backdate a
     /// newly announced catastrophe. Existing events always remain effective.
     pub async fn disaster_schedule(&self)->Result<usize,StorageError>{
-        self.disaster_schedule_with_lock(false).await
+        Ok(self.disaster_schedule_with_lock(false).await?.unwrap_or(0))
     }
 
     #[cfg(feature="perf-reference")]
     pub async fn disaster_schedule_perf_wait(&self)->Result<usize,StorageError>{
-        self.disaster_schedule_with_lock(true).await
+        Ok(self.disaster_schedule_with_lock(true).await?.unwrap_or(0))
     }
 
-    async fn disaster_schedule_with_lock(&self,wait:bool)->Result<usize,StorageError>{
+    pub(super) async fn disaster_schedule_with_lock(&self,wait:bool)->Result<Option<usize>,StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=super::market::background_lock(&mut tx,wait).await?;
-        if !locked{tx.rollback().await?;return Ok(0);}
+        if !locked{tx.rollback().await?;return Ok(None);}
         let at=now(&mut tx).await?;
         sqlx::query("INSERT INTO dao.disaster_calendar(id,next_cycle,next_warning) VALUES(1,0,$1)
           ON CONFLICT(id) DO NOTHING").bind(at).execute(&mut *tx).await?;
@@ -70,7 +70,7 @@ impl Storage{
         sqlx::query("UPDATE dao.disaster_calendar SET next_cycle=$1,next_warning=$2 WHERE id=1")
             .bind(cycle).bind(warning).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(count)
+        Ok(Some(count))
     }
 
     pub async fn weather(&self)->Result<WeatherView,StorageError>{
