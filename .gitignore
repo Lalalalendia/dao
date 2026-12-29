@@ -13,3 +13,6 @@
 # Local development credentials, never commit
 /roster.txt
 /.dao-roster*
+
+# Local pilot state, roster and PostgreSQL credentials
+/.dao-pilot/
