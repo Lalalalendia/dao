@@ -1,0 +1,59 @@
+name: DAO Multi HTTP
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/multi-http.yml'
+      - 'scripts/multi_http_perf*'
+      - 'crates/web/**'
+      - 'crates/storage/src/**'
+      - 'crates/contracts/**'
+      - 'crates/engine/**'
+      - 'migrations/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dao-multi-http-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  release-http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dao
+          POSTGRES_PASSWORD: dao_ci_only
+          POSTGRES_DB: dao_multi_perf_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dao -d dao_multi_perf_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DAO_MULTI_PERF_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_multi_perf_test
+      DAO_MULTI_PERF_REPORT: target/multi-http
+      DAO_MULTI_PERF_PORT: "8084"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release -p dao-web
+      - name: Record environment
+        run: |
+          mkdir -p target/multi-http
+          (uname -a; lscpu; free -m; rustc -V; cargo -V;
+           docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_multi_perf_test -c 'SELECT version()') > target/multi-http/environment.txt
+      - name: Ensure local PostgreSQL client
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Real multi-identity HTTP load and reconciliation
+        run: python3 -u scripts/multi_http_perf.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dao-multi-http-report
+          path: target/multi-http/
+          if-no-files-found: warn
+          retention-days: 7
