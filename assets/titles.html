@@ -7,13 +7,13 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><h2>Активные титулы</h2><p class="muted">Три слота. После изменения слот блокируется на 6 часов. Уровень активного титула растёт автоматически.</p><div id="slots" class="grid"></div></section>
 <section><h2>Открытые титулы</h2><div id="earned" class="grid"></div><p id="hidden" class="muted"></p></section>
 <section><h2>Рейтинг мира</h2><div class="row"><label>Профессия <select id="filter"><option value="">Все</option><option value="farmer">Земледелец</option><option value="miner">Рудокоп</option><option value="woodcutter">Лесоруб</option><option value="alchemist">Алхимик</option><option value="artificer">Мастер инструментов</option></select></label><button id="rankRefresh">Обновить</button></div><p class="muted">Ступень × 100 + открытые уровни титулов × 10 + до 50 дней продуктивной деятельности. Торговый оборот и кошелёк не учитываются.</p><p id="rankStatus" role="status"></p><div class="scroll"><table><thead><tr><th>Место</th><th>Персонаж</th><th>Регион</th><th>Профессия</th><th>Ступень</th><th>Очки</th></tr></thead><tbody id="rank"></tbody></table></div></section></main>
-<script>
+<script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const roles={farmer:"Земледелец",miner:"Рудокоп",woodcutter:"Лесоруб",alchemist:"Алхимик",artificer:"Мастер инструментов"};
 const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
-let token="",v=null,busy=false,pending=null;
-async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/titles",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+let token=DaoLocal.token(),v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await DaoLocal.privateFetch("/api/v1/titles",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
 function render(){
  $("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
  $("score").textContent=v?"Личный рейтинг: "+v.score:"";
@@ -38,4 +38,5 @@ function send(slot,code){if(busy||pending||!v)return;pending={request_id:crypto.
 $("retry").onclick=execute;
 async function rank(){const b=$("rankRefresh");b.disabled=true;try{const filter=$("filter").value;const r=await fetch("/api/v1/leaderboard"+(filter?"?profession="+encodeURIComponent(filter):""),{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const rows=await r.json();$("rank").replaceChildren(...rows.map(x=>{const tr=node("tr");for(const v of [x.position,"#"+x.character_id,x.region,roles[x.profession]||"—",x.stage,x.score])tr.append(node("td",v));return tr;}));$("rankStatus").textContent=rows.length?"До 100 участников":"Пока нет участников с очками.";}catch(e){$("rankStatus").textContent=e.message;}finally{b.disabled=false;}}
 $("rankRefresh").onclick=rank;$("filter").onchange=rank;render();rank();
+DaoLocal.mount("open");
 </script></body></html>
