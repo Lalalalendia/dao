@@ -30,6 +30,7 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-PLAYTEST-01D-A | Local multi-identity roster, HTTP ownership/isolation and real two-account trade | Distinct verified subjects, no cross-account writes, replay, restart, rotation; loopback only |
 | DAO-PERF-11 | Multi-identity release HTTP mixed load with a seeded book | 986 humans + 14 NPCs, 32/64/128 clients, per-account verification, independent SQL reconciliation |
 | DAO-PLAYTEST-01D-B | Local player entry, tab session, usable navigation and pilot protocol | Real browser login/provision, 10 private sections, tab isolation, logout/history/401, existing manual mode |
+| DAO-PLAYTEST-01D-B2 | Reproducible local pilot launcher, dedicated persistent DB and private roster | Guarded init, distinct identities, stop/restart with persisted planting and idempotent replay |
 | DAO-PLAYTEST-01D-C | Human playtest, measured bottleneck corrections and remaining economy balance | Real feedback and sustainable income evidence; see [pilot protocol](human-playtest.md) |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
