@@ -126,6 +126,12 @@ jobs:
           python3 scripts/titles_smoke.py
           python3 scripts/sect_smoke.py
           python3 scripts/carrier_smoke.py
+      - name: Create isolated multi-identity HTTP world
+        run: docker exec ${{ job.services.postgres.id }} psql -U dao -d dao_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE dao_multi_http_test'
+      - name: Local roster HTTP isolation and restart
+        env:
+          DAO_MULTI_HTTP_DATABASE_URL: postgresql://dao:dao_ci_only@127.0.0.1:5432/dao_multi_http_test
+        run: python3 -u scripts/multi_http_smoke.py
       - name: NPC-enabled HTTP server
         shell: bash
         env:
