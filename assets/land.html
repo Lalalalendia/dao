@@ -7,13 +7,13 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><div class="row"><input id="token" type="password" aria-label="Локальный токен" placeholder="Локальный токен" autocomplete="off"><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен.</p><p id="summary"></p></section>
 <div class="grid"><article><h2>Расширение</h2><p>4 грядки на 14 суток. 1,40 камня за срок, 2 древесины, 1 руда, 1 инструмент и 2 труда при первом освоении.</p><p class="muted" id="expansion"></p><button id="rent" disabled>Арендовать</button></article><article><h2>Аварийный резерв</h2><p>1 грядка на 7 суток во время серьёзного активного бедствия. Бесплатно, 1 труд; один раз за событие. Бедствия действуют и на эту землю.</p><p class="muted" id="emergency"></p><button id="reserve" disabled>Получить временную землю</button></article></div>
 <section><h2>Аренда и история</h2><p class="muted">Продление обычной аренды доступно в последние двое суток: ещё 14 дней за 1,40 камня, без повторного освоения. Досрочный возврат только после сбора или очистки всех посевов; без возврата платы.</p><div id="leases" class="grid"></div></section></main>
-<script>
+<script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
 const date=n=>new Date(n*1000).toLocaleString("ru-RU");
-let token="",v=null,busy=false,pending=null;
-async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/land",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+let token=DaoLocal.token(),v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await DaoLocal.privateFetch("/api/v1/land",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
 function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
 function render(){const block=busy||!v||!!pending;$("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
  $("rent").disabled=block||!v?.can_rent;$("reserve").disabled=block||!v?.can_emergency;
@@ -26,4 +26,5 @@ $("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="
 function execute(){return task(async()=>{if(!pending)return;try{await api(pending);pending=null;v=await api();$("status").textContent="Операция выполнена.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{v=await api();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
 function send(action){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),action};execute();}
 $("rent").onclick=()=>{if(confirm("Арендовать землю на 14 суток с расходом платы и материалов?"))send({kind:"rent"});};$("reserve").onclick=()=>send({kind:"emergency"});$("retry").onclick=execute;render();
+DaoLocal.mount("open");
 </script></body></html>
