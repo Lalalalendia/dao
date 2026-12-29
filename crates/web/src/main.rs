@@ -75,6 +75,7 @@ async fn main() {
     });
     let app = Router::new()
         .route("/", get(index))
+        .route("/local-session.js", get(local_session_script))
         .route("/world", get(world::page))
         .route("/farm", get(farm::page))
         .route("/storage", get(inventory::page))
@@ -124,6 +125,13 @@ async fn main() {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../../../assets/foundation.html"))
+}
+
+async fn local_session_script() -> impl IntoResponse {
+    ([("content-type", "application/javascript; charset=utf-8"),
+      ("cache-control", "no-store"),
+      ("x-content-type-options", "nosniff")],
+     include_str!("../../../assets/local-session.js"))
 }
 
 async fn ready(State(s): State<AppState>) -> StatusCode {
