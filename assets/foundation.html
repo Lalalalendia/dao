@@ -2,16 +2,97 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DAO — Путь земледельца</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:16px/1.6 system-ui,sans-serif}
-main{max-width:760px;margin:auto;padding:40px 20px}h1{line-height:1.15;font-size:clamp(28px,5vw,44px)}
-small{color:#c3ccb5}section{border:1px solid #435346;background:#22342b;border-radius:12px;padding:20px;margin-top:18px}
-a{color:#c9dda5}code{overflow-wrap:anywhere}button{background:#d4dfab;color:#1c291e;border:0;border-radius:8px;padding:10px 14px}
-
-main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,label{max-width:100%}button{white-space:normal;overflow-wrap:anywhere}p,h1,h2,h3,small,nav{overflow-wrap:anywhere}.scroll,.tablewrap{min-width:0;max-width:100%;overflow-x:auto}
+*{box-sizing:border-box}body{margin:0;background:#16251f;color:#e9ece2;font:16px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:28px 18px 48px}h1{line-height:1.15;font-size:clamp(28px,5vw,42px);margin:10px 0}
+h2{font-size:20px;margin:0 0 12px}p{margin:8px 0}small,.muted{color:#c3ccb5}
+section{border:1px solid #435346;background:#22342b;border-radius:12px;padding:18px;margin-top:18px}
+a{color:#c9dda5}button,input{font:inherit;border-radius:7px;padding:9px 13px;max-width:100%}button{background:#d4dfab;color:#1c291e;border:0;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+input{background:#172820;border:1px solid #728271;color:inherit;width:min(100%,430px)}label{display:grid;gap:6px}.row{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-top:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px}
+.grid a{display:block;padding:12px;border:1px solid #435346;border-radius:8px;background:#1a2b23;text-decoration:none}
+.grid a:hover,.grid a:focus-visible{border-color:#c9dda5}.grid a strong{display:block;margin-bottom:3px}.grid a span{display:block;color:#c3ccb5;font-size:14px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:10px;margin:12px 0}
+.stats div{border-top:1px solid #435346;padding-top:8px}.stats strong{display:block;font-size:22px}
+[hidden]{display:none!important}.bad{color:#ffc7b7}main,section,.grid,.row,label{min-width:0}p,h1,h2,small,button,a{overflow-wrap:anywhere}
 </style></head><body><main>
-<small>DAO / 0.2.0-dev · Локальная среда</small>
+<small>DAO · Локальный плейтест</small>
 <h1>Путь земледельца</h1>
-<p>Единый мир, земледелие и культивация. Серверный фундамент.</p>
-<section><h2>Состояние сервера</h2><p><a href="/healthz">Health</a> · <a href="/readyz">PostgreSQL readiness</a> · <a href="/api/v1/rules">Игровые параметры</a> · <a href="/world">Карта мира</a> · <a href="/farm">Хозяйство</a> · <a href="/storage">Склад и семена</a> · <a href="/market">Биржа</a> · <a href="/npc">Хозяйства мира</a> · <a href="/cultivation">Культивация</a> · <a href="/disasters">Стихии и предупреждения</a> · <a href="/titles">Титулы и рейтинг</a> · <a href="/sects">Секты</a> · <a href="/land">Аренда земли</a> · <a href="/carrier">Перевозки</a></p></section>
-<section><h2>Стартовое хозяйство</h2><p>Четыре грядки, 100 духовных камней, 17 семян. Создайте локального персонажа, посейте растения и соберите урожай в разделе «Хозяйство». Настоящая авторизация появится позднее.</p></section>
-</main></body></html>
+<p>Единый мир, хозяйство, торговля и культивация.</p>
+<section aria-label="Вход в игру">
+  <div id="login-panel">
+    <h2>Вход в хозяйство</h2>
+    <p class="muted">Введите выданный вам локальный токен. Он будет доступен разделам игры в этой вкладке до выхода из неё. Это не публичная авторизация.</p>
+    <form id="login-form" method="post">
+      <label>Локальный токен<input id="login-token" type="password" autocomplete="off" spellcheck="false" required></label>
+      <div class="row"><button id="login" type="submit">Войти</button><button id="provision" type="button">Создать хозяйство</button></div>
+    </form>
+  </div>
+  <div id="character-panel" hidden>
+    <h2 id="character-name">Моё хозяйство</h2>
+    <p id="character-region" class="muted"></p>
+    <div class="stats">
+      <div><small>Духовные камни</small><strong id="character-balance">—</strong></div>
+      <div><small>Грядки</small><strong id="character-plots">—</strong></div>
+      <div><small>Свежие семена</small><strong id="character-seeds">—</strong></div>
+    </div>
+    <div class="row"><a href="/farm">Перейти к хозяйству</a><button type="button" id="local-logout">Выйти из вкладки</button></div>
+  </div>
+  <p id="login-status" role="status" aria-live="polite"></p>
+</section>
+<section>
+<h2>Игровые разделы</h2>
+<div class="grid">
+<a href="/farm"><strong>Хозяйство</strong><span>Посев, созревание и урожай</span></a>
+<a href="/storage"><strong>Склад и семена</strong><span>Запасы, переработка, сроки годности</span></a>
+<a href="/market"><strong>Биржа</strong><span>Покупка, продажа, доставка</span></a>
+<a href="/world"><strong>Карта мира</strong><span>Регионы и ваше владение</span></a>
+<a href="/npc"><strong>Хозяйства мира</strong><span>Независимые производители</span></a>
+<a href="/cultivation"><strong>Культивация</strong><span>Профессии и развитие</span></a>
+<a href="/disasters"><strong>Стихии и предупреждения</strong><span>Риски и защита</span></a>
+<a href="/titles"><strong>Титулы и рейтинг</strong><span>Достижения персонажей</span></a>
+<a href="/sects"><strong>Секты</strong><span>Общая казна и проекты</span></a>
+<a href="/land"><strong>Аренда земли</strong><span>Расширение хозяйства</span></a>
+<a href="/carrier"><strong>Перевозки</strong><span>Работа с реальными грузами</span></a>
+</div>
+</section>
+<section><h2>Первые шаги</h2><p>Старт: четыре грядки, 100 духовных камней и 17 семян. Посейте культуру, дождитесь созревания, соберите урожай, проверьте склад и попробуйте продажу на бирже. Время идёт на сервере, даже если вы закрыли игру.</p></section>
+<details style="margin-top:16px"><summary>Техническая информация</summary><p><a href="/healthz">Health</a> · <a href="/readyz">Готовность PostgreSQL</a> · <a href="/api/v1/rules">Игровые параметры</a></p></details>
+</main><script src="/local-session.js"></script><script>
+"use strict";
+const $=id=>document.getElementById(id);
+const regions={north:"Север",mountains:"Горы",plains:"Равнины",spirit_forest:"Леса",marsh:"Болота",wastes:"Пустоши",spirit_valleys:"Духовные долины"};
+let busy=false;
+function status(text,bad=false){$("login-status").textContent=text;$("login-status").classList.toggle("bad",bad);}
+function render(c){
+ $("login-panel").hidden=true;$("character-panel").hidden=false;
+ $("character-name").textContent="Хозяйство #"+c.character_id;
+ $("character-region").textContent=regions[c.region]||c.region;
+ $("character-balance").textContent=(c.balance_minor/100).toLocaleString("ru-RU",{maximumFractionDigits:2});
+ $("character-plots").textContent=String(c.plots);
+ $("character-seeds").textContent=String(c.fresh_seed_units);
+ $("login-token").value="";
+ status("Вход выполнен. Можно открыть любой игровой раздел.");
+}
+async function authenticate(create=false,restore=false){
+ if(busy)return;
+ const token=restore?DaoLocal.token():$("login-token").value.trim();
+ if(!token){status("Введите локальный токен.",true);return;}
+ busy=true;$("login").disabled=true;$("provision").disabled=true;
+ status("Проверка хозяйства…");
+ try{
+  const r=await fetch("/api/v1/character",{method:create?"POST":"GET",headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",redirect:"error"});
+  if(r.status===401){if(restore)DaoLocal.clear();$("login-token").value="";throw Error("Неверный или отозванный токен.");}
+  if(r.status===404){if(restore)DaoLocal.clear();throw Error("Хозяйство ещё не создано. Введите токен и нажмите «Создать хозяйство».");}
+  if(r.status===409)throw Error("Создание хозяйства недоступно: исчерпан резерв или земля.");
+  if(!r.ok)throw Error("Сервер недоступен. HTTP "+r.status);
+  const c=await r.json();
+  if(!restore)DaoLocal.save(token);
+  render(c);
+ }catch(e){status(e.message,true);}
+ finally{busy=false;$("login").disabled=false;$("provision").disabled=false;}
+}
+$("login-form").addEventListener("submit",e=>{e.preventDefault();authenticate();});
+$("provision").addEventListener("click",()=>authenticate(true));
+$("local-logout").addEventListener("click",DaoLocal.signOut);
+if(DaoLocal.token())authenticate(false,true);
+</script></body></html>
