@@ -281,11 +281,11 @@ impl Storage{
     /// At most one due agent per transaction. Missed intervals are not
     /// replayed as free production after a shutdown.
     pub async fn npc_step(&self)->Result<bool,StorageError>{
-        self.npc_step_policy(Policy::Baseline,false).await
+        Ok(self.npc_step_policy(Policy::Baseline,false).await?.unwrap_or(false))
     }
     #[cfg(feature="perf-reference")]
     pub async fn npc_step_perf_wait(&self)->Result<bool,StorageError>{
-        self.npc_step_policy(Policy::Baseline,true).await
+        Ok(self.npc_step_policy(Policy::Baseline,true).await?.unwrap_or(false))
     }
     /// Compiled only when an integration test explicitly requests the
     /// feature. No server flag, route or configuration enables this.
@@ -296,18 +296,19 @@ impl Storage{
             (current_database()='dao_playtest_test' AND to_regnamespace('playtest_fixture') IS NOT NULL)")
             .fetch_one(&self.pool).await?;
         if !allowed{return Err(StorageError::NpcInvariant);}
-        self.npc_step_policy(policy,false).await
+        Ok(self.npc_step_policy(policy,false).await?.unwrap_or(false))
     }
-    async fn npc_step_policy(&self,policy:Policy,wait:bool)->Result<bool,StorageError>{
+    // None is contention, Some(false) means the due queue is empty.
+    pub(super) async fn npc_step_policy(&self,policy:Policy,wait:bool)->Result<Option<bool>,StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=market::background_lock(&mut tx,wait).await?;
-        if !locked{tx.rollback().await?;return Ok(false);}
+        if !locked{tx.rollback().await?;return Ok(None);}
         let at=now(&mut tx).await?;
         let agent=sqlx::query_as::<_,Agent>(
             "SELECT slot,character_id,turns,resource_remaining FROM dao.npc_agents
              WHERE next_due<=$1 ORDER BY next_due,slot LIMIT 1 FOR UPDATE"
         ).bind(at).fetch_optional(&mut *tx).await?;
-        let Some(mut agent)=agent else{tx.commit().await?;return Ok(false);};
+        let Some(mut agent)=agent else{tx.commit().await?;return Ok(Some(false));};
         let profile=*PROFILES.get(agent.slot as usize).ok_or(StorageError::NpcInvariant)?;
         let is_npc:bool=sqlx::query_scalar("SELECT is_npc FROM dao.characters WHERE id=$1 FOR UPDATE")
             .bind(agent.character_id).fetch_one(&mut *tx).await?;
@@ -331,7 +332,7 @@ impl Storage{
             .bind(agent.slot).bind(t.number).bind(t.at).bind(t.at+npc::INTERVAL).bind(agent.resource_remaining)
             .bind(if ate{0_i64}else{1}).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(true))
     }
     pub async fn npcs(&self)->Result<Vec<NpcView>,StorageError>{
         let rows=sqlx::query_as::<_,(i32,String,String,String,i64,i64,Option<i64>,i64,i32)>(
