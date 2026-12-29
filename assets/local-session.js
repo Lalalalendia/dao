@@ -42,7 +42,8 @@
         if (typeof path !== "string" || !path.startsWith("/api/v1/"))
             throw Error("Недопустимый локальный маршрут.");
         const headers = new Headers(options.headers);
-        if (bound && (leaving || read() !== bound ||
+        if (leaving) throw Error("Сессия вкладки завершена.");
+        if (bound && (read() !== bound ||
             (headers.has("Authorization") && headers.get("Authorization") !== "Bearer " + bound))) {
             leave();
             throw Error("Сессия вкладки изменилась.");
@@ -70,7 +71,9 @@
         if (!input || !open) return false;
         input.value = "";
         input.disabled = true;
-        (input.closest("label") || input).hidden = true;
+        const field = input.closest("label") || input;
+        field.hidden = true;
+        field.style.display = "none";
         const logout = document.createElement("button");
         logout.type = "button";
         logout.id = "local-logout";
