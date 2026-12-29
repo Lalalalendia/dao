@@ -28,13 +28,13 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><h2>Очки труда <span id="labor">—</span></h2><div class="bar"><span id="laborbar" style="width:0"></span></div><p class="muted" id="reset">Обновление в 00:00 UTC. Посев и сбор стоят по одному очку.</p></section>
 <section><h2>Грядки</h2><div id="plots"></div></section>
 <section><h2>Склад · пригодные к использованию товары</h2><div id="stock"></div></section>
-</main><script>
+</main><script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
 const crops=["rice","herb","wheat","bamboo"];
 const statusNames={growing:"Растёт",ready:"Готово к сбору",spoiled:"Испортилось",not_started:"Ожидает"};
-let token="",snapshot=null,loadedAt=0,busy=false,pending=null;
+let token=DaoLocal.token(),snapshot=null,loadedAt=0,busy=false,pending=null;
 function status(s,error=false){$("status").textContent=s;$("status").classList.toggle("error",error);}
 function setToken(){
  const input=$("token").value;
@@ -45,7 +45,7 @@ function setToken(){
 async function api(path,method="GET",body){
  const headers={Authorization:"Bearer "+token};
  if(body){headers["Content-Type"]="application/json";}
- const res=await fetch(path,{method,headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ const res=await DaoLocal.privateFetch(path,{method,headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
  if(!res.ok){const e=Error(res.status===401?"Неверный токен":res.status===404?"Персонаж или грядка не найдены":(await res.text())||("HTTP "+res.status));e.status=res.status;throw e;}
  return res.json();
 }
@@ -135,4 +135,5 @@ function send(plot_id,action){
 }
 $("connect").onclick=()=>open();$("create").onclick=()=>open(true);$("refresh").onclick=()=>open();$("retry").onclick=()=>execute();
 setInterval(tick,1000);
+if(DaoLocal.mount("connect"))$("create").style.display="none";
 </script></body></html>

@@ -7,7 +7,7 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><div class="row"><input id="token" type="password" aria-label="Локальный токен" placeholder="Локальный токен" autocomplete="off"><button id="open">Открыть / обновить</button><button id="retry" hidden>Повторить запрос</button></div><p id="status" role="status">Введите токен.</p><p id="summary"></p></section>
 <section><h2>Доступные рейсы</h2><p class="muted">Нельзя брать собственные покупки или продажи. Максимум два незавершённых рейса. Условия пересчитываются при принятии заказа.</p><div id="offers" class="grid"></div></section>
 <section><h2>Мои рейсы</h2><div id="jobs" class="grid"></div></section></main>
-<script>
+<script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
@@ -15,8 +15,8 @@ const date=n=>new Date(n*1000).toLocaleString("ru-RU");
 const money=n=>(n/100).toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const names={rice:"Рис",wheat:"Пшеница",herb:"Травы",bamboo:"Бамбук",ore:"Руда",wood:"Древесина",pill:"Пилюли",tool:"Инструменты",rice_seed:"Семена риса",wheat_seed:"Семена пшеницы",herb_seed:"Семена трав",bamboo_seed:"Семена бамбука"};
 const regions={plains:"Равнины",north:"Север",mountains:"Горы",spirit_forest:"Духовный лес",marsh:"Болота",wastes:"Пустоши",spirit_valleys:"Духовные долины"};
-let token="",v=null,busy=false,pending=null;
-async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await fetch("/api/v1/carrier",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+let token=DaoLocal.token(),v=null,busy=false,pending=null;
+async function api(body){const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";const r=await DaoLocal.privateFetch("/api/v1/carrier",{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
 function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
 function render(){const block=busy||!v||!!pending;$("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;
  $("summary").textContent=v?(regions[v.region]||v.region)+" · труд: "+v.labor_remaining+" · рейсы: "+v.active+"/"+v.active_limit+" · заработано: "+money(v.earned_minor)+" камней":"";
@@ -29,4 +29,5 @@ $("open").onclick=()=>task(async()=>{const t=$("token").value;$("token").value="
 function execute(){return task(async()=>{if(!pending)return;try{await api(pending);pending=null;v=await api();$("status").textContent="Рейс принят. Оплата после доставки.";}catch(e){if(e.status>=400&&e.status<500){pending=null;try{v=await api();}catch{}}$("status").textContent=e.message+(pending?" · Повторите тот же запрос.":"");}});}
 function send(id){if(busy||pending||!v)return;pending={request_id:crypto.randomUUID(),trade_id:id};execute();}
 $("retry").onclick=execute;render();
+DaoLocal.mount("open");
 </script></body></html>

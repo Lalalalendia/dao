@@ -17,11 +17,11 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><h2>Мои открытые заявки</h2><p class="muted">Просроченные заявки исключены из стакана. Резерв освобождает фоновый обработчик; возможна и ручная отмена.</p><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Цена</th><th>Остаток</th><th>Срок</th><th>Действие</th></tr></thead><tbody id="own"></tbody></table></div></section>
 <section><h2>Последние сделки</h2><div class="scroll"><table><thead><tr><th>№</th><th>Вид</th><th>Товар</th><th>Количество</th><th>Цена</th><th>Комиссия продавца</th><th>Доставка</th></tr></thead><tbody id="trades"></tbody></table></div></section>
 <section><h2>Грузы в пути</h2><p class="muted">До прибытия товар недоступен. Срок годности продолжает идти.</p><div class="scroll"><table><thead><tr><th>Товар</th><th>Количество</th><th>Маршрут</th><th>Прибытие</th><th>Статус</th></tr></thead><tbody id="shipments"></tbody></table></div></section>
-</main><script>
+</main><script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
-let token="",snapshot=null,stock=null,overview=null,bookItem=null,history=[],shipments=[],busy=false,pending=null;
+let token=DaoLocal.token(),snapshot=null,stock=null,overview=null,bookItem=null,history=[],shipments=[],busy=false,pending=null;
 const money=x=>(x/100).toFixed(2),side=x=>x==="buy"?"Покупка":"Продажа";
 function node(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);return e;}
 function row(values){const tr=node("tr");for(const v of values)tr.append(node("td",v));return tr;}
@@ -31,7 +31,7 @@ function valid(p,q){return Number.isSafeInteger(p)&&p>=1&&p<=100000&&Number.isIn
 for(const [id,n] of Object.entries(names)){const opt=node("option",n);opt.value=id;$("item").append(opt);}
 async function api(path,body){
  const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";
- const r=await fetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ const r=await DaoLocal.privateFetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});
  if(!r.ok){const e=Error(r.status===401?"Неверный токен":(await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();
 }
 function controls(){
@@ -108,4 +108,5 @@ for(const id of ["batch","bqty","bprice","sqty","sprice"])$(id).oninput=controls
 $("buy").onsubmit=e=>{e.preventDefault();if(!$("buybtn").disabled)send({kind:"buy",item_code:$("item").value,quantity:Number($("bqty").value),limit_minor:price("bprice")});};
 $("sell").onsubmit=e=>{e.preventDefault();if(!$("sellbtn").disabled)send({kind:"sell",batch_id:Number($("batch").value),quantity:Number($("sqty").value),limit_minor:price("sprice")});};
 controls();
+DaoLocal.mount("open");
 </script></body></html>

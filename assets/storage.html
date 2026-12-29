@@ -32,19 +32,19 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <div class="tablewrap"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th>Создано</th><th>Годен до</th><th>Статус</th></tr></thead><tbody id="batches"></tbody></table></div></section>
 <section><h2>Журнал движения</h2><div class="controls"><button id="journal" type="button" disabled>Открыть журнал</button><button id="jnext" type="button" disabled>Следующая</button></div><p class="muted">Поступления и списания по каждой партии.</p>
 <div class="tablewrap"><table><thead><tr><th>Дата</th><th>Товар</th><th class="num">Изменение</th><th>Операция</th><th>Партия</th></tr></thead><tbody id="movements"></tbody></table></div></section>
-</main><script>
+</main><script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const names={rice:"Духовный рис",herb:"Целебная трава",wheat:"Пшеница",bamboo:"Бамбук",rice_seed:"Семена риса",herb_seed:"Семена травы",wheat_seed:"Семена пшеницы",bamboo_seed:"Семена бамбука",ore:"Руда",wood:"Древесина",pill:"Пилюля",tool:"Инструмент"};
 const kinds={opening:"Начальный остаток",starter_grant:"Стартовый запас",harvest:"Урожай",plant_seed:"Посев",seed_input:"Переработка",seed_output:"Новые семена",spoilage:"Порча",market_in:"Покупка",market_out:"Продажа"};
-let token="",snapshot=null,journal=null,busy=false,pending=null;
+let token=DaoLocal.token(),snapshot=null,journal=null,busy=false,pending=null;
 function status(s,bad=false){$("status").textContent=s;$("status").classList.toggle("bad",bad);}
 function el(tag,txt,cls){const node=document.createElement(tag);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node;}
 function date(value){return value===null?"Без срока":new Date(value*1000).toLocaleString("ru-RU",{timeZone:"UTC",dateStyle:"short",timeStyle:"short"})+" UTC";}
 async function api(path,body){
  const headers={Authorization:"Bearer "+token};
  if(body)headers["Content-Type"]="application/json";
- const r=await fetch(path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ const r=await DaoLocal.privateFetch(path,{method:body?"POST":"GET",headers,body:body?JSON.stringify(body):undefined,cache:"no-store"});
  if(!r.ok){const e=Error(r.status===401?"Неверный токен":r.status===404?"Сначала создайте персонажа.":(await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();
 }
 function row(values){const tr=el("tr");for(const [v,c] of values)tr.append(el("td",String(v),c));return tr;}
@@ -97,4 +97,5 @@ $("discard").onclick=()=>send({kind:"discard_expired"});
 $("first").onclick=()=>task(()=>load());$("next").onclick=()=>task(()=>load(snapshot.next_after_id));
 $("journal").onclick=()=>task(()=>loadJournal());$("jnext").onclick=()=>task(()=>loadJournal(journal.next_after_id));
 controls();
+DaoLocal.mount("connect");
 </script></body></html>

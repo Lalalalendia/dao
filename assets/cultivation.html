@@ -7,19 +7,19 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section><h2 id="stage">Ступень —</h2><p id="xp"></p><progress id="progress" value="0" max="8"></progress><p id="labor"></p><div class="row"><button id="train" disabled>Тренировка (+1 опыт)</button><button id="fast" disabled>С пилюлей (+3 опыта)</button><button id="break" disabled>Прорыв</button></div><p class="muted" id="cost">Тренировка: рис, пшеница, 1 труд. Не более двух в сутки. Ускоренная требует пилюлю.</p></section>
 <section><h2>Профессия</h2><p id="primary">Не выбрана.</p><div class="row"><label>Основная профессия<select id="choose"></select></label><button id="confirm" disabled>Выбрать навсегда</button></div><p class="muted">Земледелец: +20% базового урожая с округлением вниз на новых посевах. Остальным доступны обычные грядки. Смежные ремёсла открываются на ступени 1.</p></section>
 <section><h2>Производство</h2><div class="row"><label>Ремесло<select id="recipe"></select></label><label>Повторов<select id="runs"><option>1</option><option>2</option><option>3</option></select></label><button id="produce" disabled>Произвести</button></div><p id="preview"></p><p id="deposits" class="muted"></p><div id="stock" class="muted"></div></section>
-</main><script>
+</main><script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const roles={farmer:"Земледелец",miner:"Рудокоп",woodcutter:"Лесоруб",alchemist:"Алхимик",artificer:"Мастер инструментов"};
 const names={rice:"рис",wheat:"пшеница",herb:"трава",pill:"пилюля",ore:"руда",wood:"древесина",tool:"инструмент"};
 const recipes={miner:{item:"ore",n:2,inputs:[]},woodcutter:{item:"wood",n:2,inputs:[]},alchemist:{item:"pill",n:1,inputs:[["herb",2],["rice",1]]},artificer:{item:"tool",n:1,inputs:[["ore",2],["wood",1]]}};
-let token="",v=null,stock=null,busy=false,pending=null;
+let token=DaoLocal.token(),v=null,stock=null,busy=false,pending=null;
 for(const [k,n] of Object.entries(roles)){const o=document.createElement("option");o.value=k;o.textContent=n;$("choose").append(o);if(k!=="farmer")$("recipe").append(o.cloneNode(true));}
 function status(s,bad=false){$("status").textContent=s;$("status").classList.toggle("bad",bad);}
 function units(k){return stock?.stock.find(x=>x.item_code===k)?.usable_units||0;}
 async function api(path,body){
  const h={Authorization:"Bearer "+token};if(body)h["Content-Type"]="application/json";
- const r=await fetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});
+ const r=await DaoLocal.privateFetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});
  if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();
 }
 function render(){
@@ -53,4 +53,5 @@ $("confirm").onclick=()=>{if(confirm("Основную профессию пок
 $("train").onclick=()=>send({kind:"train",accelerated:false});$("fast").onclick=()=>send({kind:"train",accelerated:true});$("break").onclick=()=>send({kind:"breakthrough"});
 $("produce").onclick=()=>send({kind:"produce",profession:$("recipe").value,runs:Number($("runs").value)});
 $("recipe").onchange=render;$("runs").onchange=render;render();
+DaoLocal.mount("open");
 </script></body></html>

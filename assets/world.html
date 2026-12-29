@@ -24,8 +24,8 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <div id="map" role="img" aria-label="Участок карты"></div>
 <div class="legend"><span style="--swatch:#729359">Стартовый</span><span style="--swatch:#ab975d">Расширение</span><span style="--swatch:#738ab0">Аварийный резерв</span><span style="--swatch:#a9aaa0">Дорога</span><span style="--swatch:#9c654f">Занят</span><span style="--swatch:#ffdf80">Мой</span></div>
 </section>
-<section><h2>Моё владение</h2><div class="controls"><label>Локальный токен <input id="token" type="password" autocomplete="off"></label><button id="find" type="button">Найти владение</button></div><p id="estate" role="status" aria-live="polite"></p><small>Токен хранится только до закрытия страницы. Настоящая авторизация ещё не подключена.</small></section>
-</main><script>
+<section><h2>Моё владение</h2><div class="controls"><label>Локальный токен <input id="token" type="password" autocomplete="off"></label><button id="find" type="button">Найти владение</button></div><p id="estate" role="status" aria-live="polite"></p><small>При входе с главной страницы используется сессия вкладки; ручной токен не сохраняется. Публичная авторизация ещё не подключена.</small></section>
+</main><script src="/local-session.js"></script><script>
 "use strict";
 const byId=id=>document.getElementById(id);
 const regions=[["Север",0,0],["Горы",50,0],["Равнины",0,25],["Леса",0,50],["Болота",50,50],["Пустоши",0,75],["Духовные долины",50,75]];
@@ -53,13 +53,14 @@ async function show(x,y){
 for(const [name,x,y] of regions){const b=document.createElement("button");b.type="button";b.textContent=name;b.onclick=()=>show(x,y);byId("regions").append(b);}
 byId("viewport").addEventListener("submit",e=>{e.preventDefault();show(Number(byId("x").value),Number(byId("y").value));});
 byId("find").onclick=async()=>{
-  const token=byId("token").value;byId("token").value="";
+  const token=DaoLocal.token()||byId("token").value;byId("token").value="";
   if(!token){byId("estate").textContent="Введите локальный токен.";return;}
-  try{const r=await fetch("/api/v1/estate",{headers:{Authorization:"Bearer "+token}});
+  try{const r=await DaoLocal.privateFetch("/api/v1/estate",{headers:{Authorization:"Bearer "+token}});
     if(!r.ok)throw Error(r.status===404?"Сначала создайте персонажа.":"HTTP "+r.status);
     estate=await r.json();byId("estate").textContent="Владение: "+estate.x+", "+estate.y+" · "+regionNames[estate.region]+" · "+estate.plots+" грядки";
     show(Math.min(80,Math.max(0,estate.x-10)),Math.min(80,Math.max(0,estate.y-10)));
   }catch(e){byId("estate").textContent=e.message;}
 };
 show(0,25);
+DaoLocal.mount("find");
 </script></body></html>

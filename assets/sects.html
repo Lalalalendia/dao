@@ -8,14 +8,14 @@ main,section,article,.grid,.controls,.row,label{min-width:0}input,select,button,
 <section id="new" hidden><h2>Создать секту</h2><p>Первоначальный взнос: 10 камней в общую казну.</p><div class="row"><label>Название<input id="name" maxlength="40"></label><button id="create">Создать</button></div></section>
 <section><h2>Список сект</h2><button id="refresh">Обновить список</button><div id="list" class="grid"></div></section>
 <section id="home" hidden><h2 id="sectName"></h2><p id="stats"></p><div class="row"><label>Взнос (камни)<input id="money" type="number" min=".01" max="5" step=".01" value="1"></label><button id="donate">Внести</button><button id="leave">Выйти</button></div><p id="limits" class="muted"></p><h3>Участники</h3><div id="members" class="grid"></div><h3>Внести товары</h3><div class="row"><label>Личная партия<select id="personal"></select></label><label>Количество<input id="qty" type="number" min="1" max="200" value="1"></label><button id="goods">Пожертвовать</button></div><h3>Общий склад</h3><p class="muted">До 200 единиц и 100 партий. Срок годности не обновляется. Пайки: до 3 единиц риса/пшеницы в сутки на персонажа.</p><button id="discard">Убрать просроченные</button><div id="batches" class="grid"></div><h3>Коллективные работы</h3><p id="projectStatus"></p><div id="projects" class="grid"></div></section><section><h2>Рейтинг сект</h2><p class="muted">До 50 очков за труд в завершённых полезных проектах; взносы и богатство не учитываются.</p><div id="rank" class="grid"></div></section></main>
-<script>
+<script src="/local-session.js"></script><script>
 "use strict";
 const $=id=>document.getElementById(id);
 const node=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=String(t);return e;};
 const date=n=>new Date(n*1000).toLocaleString("ru-RU");
 const items={rice:"рис",wheat:"пшеница",herb:"трава",bamboo:"бамбук",rice_seed:"семена риса",wheat_seed:"семена пшеницы",herb_seed:"семена травы",bamboo_seed:"семена бамбука",ore:"руда",wood:"древесина",pill:"пилюли",tool:"инструменты"};
-let token="",v=null,stock=null,rows=[],ranks=[],busy=false,pending=null;
-async function api(path,body,privateRead=true){const h=privateRead?{Authorization:"Bearer "+token}:{};if(body)h["Content-Type"]="application/json";const r=await fetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
+let token=DaoLocal.token(),v=null,stock=null,rows=[],ranks=[],busy=false,pending=null;
+async function api(path,body,privateRead=true){const h=privateRead?{Authorization:"Bearer "+token}:{};if(body)h["Content-Type"]="application/json";const r=await DaoLocal.privateFetch(path,{headers:h,method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const e=Error((await r.text())||("HTTP "+r.status));e.status=r.status;throw e;}return r.json();}
 function button(t,action,disabled){const b=node("button",t);b.disabled=disabled;b.onclick=action;return b;}
 function render(){const block=busy||!!pending,home=v?.home,canJoin=!!v&&!home&&v.rejoin_at<=v.server_unix_seconds&&!block;
  $("open").disabled=busy;$("retry").hidden=!pending;$("retry").disabled=busy;$("new").hidden=!v||!!home;$("create").disabled=!canJoin;$("home").hidden=!home;
@@ -48,5 +48,5 @@ $("create").onclick=()=>{if(confirm("Внести 10 камней в общую 
 $("donate").onclick=()=>{if(confirm("Взнос не возвращается. Подтвердить?"))send({kind:"donate_money",amount_minor:Math.round(Number($("money").value)*100)});};
 $("goods").onclick=()=>{if(confirm("Передать товар в общую собственность?"))send({kind:"donate_goods",batch_id:Number($("personal").value),quantity:Number($("qty").value)});};
 $("leave").onclick=()=>{if(confirm("Выйти без возврата взносов? Следующее вступление через сутки."))send({kind:"leave"});};
-$("discard").onclick=()=>send({kind:"discard_expired"});render();$("refresh").click();
+$("discard").onclick=()=>send({kind:"discard_expired"});render();if(!DaoLocal.mount("open"))$("refresh").click();
 </script></body></html>
