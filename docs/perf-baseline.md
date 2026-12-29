@@ -30,3 +30,32 @@ not a controlled cross-population hardware comparison. Real latency,
 not a production SLA; no external network or multi-account HTTP auth.
 Prioritize overview and five-read fan-out; preserve accounting and
 market semantics, measure exact equivalence and A/B on the same fixture.
+
+## Multi-identity HTTP baseline (PERF-11)
+PR #31, exact head 5dc61acdeff5473d542a1daccb5cc37816711fc0;
+[DAO Multi HTTP run 52559004311](https://github.com/Lalalalendia/dao/actions/runs/52559004311).
+Merged main 5357ab50af6a22f69799fa5c6147bab7e0e19779. Both CI groups passed.
+986 humans and 14 NPCs, 1,972 initial human orders, eight DB connections,
+release Axum on loopback, three approximately 10-second mixed windows.
+
+| P95 (ms) / clients | 32 | 64 | 128 |
+|---|---:|---:|---:|
+| Character | 89.823 | 192.215 | 399.494 |
+| Farm | 95.779 | 194.002 | 399.541 |
+| Storage | 95.725 | 190.910 | 399.905 |
+| Market refresh | 133.681 | 231.985 | 436.790 |
+| World tiles | 93.898 | 195.682 | 403.224 |
+| Leaderboard | 94.441 | 190.588 | 395.180 |
+| Create/cancel pair | 231.726 | 427.148 | 806.109 |
+| HTTP requests | 3523 | 3553 | 3646 |
+| Trade pairs | 392 | 416 | 448 |
+| Wall ms | 10090.034 | 10178.871 | 10488.862 |
+
+10,722 measured HTTP requests, 1,256 completed pairs, all 986 distinct
+human identities touched in every window, zero unexpected errors. All
+account balances, inventory and orders passed HTTP verification and
+independent SQL reconciliation. About 348–349 requests/s; tail latency
+rises with concurrency. Fresh seeded book, no matched human trades in
+stress phase; the separate two-account smoke covers a genuine trade.
+Not a production SLA, mature database comparison, internet measurement,
+or a human playtest.
