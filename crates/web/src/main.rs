@@ -63,26 +63,15 @@ async fn main() {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if disaster_enabled && worker.disaster_schedule().await.is_err(){
-                eprintln!("DAO disaster scheduling failed");
+            let r=worker.background_tick(npc_enabled,disaster_enabled).await;
+            for (task,error) in &r.errors{
+                eprintln!("DAO background {task} failed: {error:?}");
             }
-            if worker.market_maintenance().await.is_err(){
-                eprintln!("DAO market maintenance failed");
-            }
-            for _ in 0..4 {
-                match worker.land_maintenance().await {
-                    Ok(true)=>(),Ok(false)=>break,
-                    Err(e)=>{eprintln!("DAO land maintenance failed: {e:?}");break;}
-                }
-            }
-            if npc_enabled {
-                for _ in 0..2 {
-                    match worker.npc_step().await {
-                        Ok(true)=>(),
-                        Ok(false)=>break,
-                        Err(e)=>{eprintln!("DAO NPC turn failed: {e:?}");break;}
-                    }
-                }
+            if r.events+r.expired+r.deliveries+r.land_released+r.npc_completed_us.len()+r.lock_timeouts>0
+                ||r.budget_exhausted||!r.errors.is_empty(){
+                eprintln!("DAO_BACKGROUND elapsed_ms={} npc={}/{} market_batches={} expired={} deliveries={} land={} events={} lock_timeouts={} budget_exhausted={} errors={}",
+                    r.elapsed_ms,r.npc_completed_us.len(),r.npc_attempts,r.market_attempts,r.expired,r.deliveries,
+                    r.land_released,r.events,r.lock_timeouts,r.budget_exhausted,r.errors.len());
             }
         }
     });
