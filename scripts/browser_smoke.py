@@ -99,7 +99,76 @@ def run(browser):
         return next((x["usable_units"] for x in api("/api/v1/storage")["stock"]
                      if x["item_code"] == item), 0)
 
-    # Real first character provision through the browser.
+    # Local player entry: verify the real server before remembering a token.
+    goto("/")
+    page.locator("#login-token").fill("not-a-valid-local-playtest-token-0000")
+    page.locator("#login").click()
+    expect(page.locator("#login-status")).to_contain_text("Неверный")
+    assert page.evaluate("() => sessionStorage.getItem('dao:local-playtest:v1') === null")
+    page.locator("#login-token").fill(TOKEN)
+    page.locator("#login").click()
+    expect(page.locator("#login-status")).to_contain_text("ещё не создано")
+    page.locator("#provision").click()
+    expect(page.locator("#character-panel")).to_be_visible()
+    expect(page.locator("#character-plots")).to_have_text("4")
+    expect(page.locator("#character-seeds")).to_have_text("17")
+    assert page.evaluate("() => sessionStorage.getItem('dao:local-playtest:v1') !== null")
+    assert page.evaluate("() => localStorage.getItem('dao:local-playtest:v1') === null")
+    first = api("/api/v1/character")
+
+    # A new tab without an opener must not inherit the entered token.
+    separate = context.new_page()
+    try:
+        separate.goto(BASE + "/farm", wait_until="load")
+        expect(separate.locator("#token")).to_be_visible()
+        expect(separate.locator(".plot")).to_have_count(0)
+    finally:
+        separate.close()
+
+    session_pages = {
+        "/farm": "Хозяйство обновлено",
+        "/storage": "Склад обновлён",
+        "/market": "Биржа обновлена",
+        "/cultivation": "Данные обновлены",
+        "/disasters": "Защита обновлена",
+        "/titles": "Титулы обновлены",
+        "/sects": "Данные обновлены",
+        "/land": "Данные обновлены",
+        "/carrier": "Данные обновлены",
+    }
+    for path, status in session_pages.items():
+        goto(path)
+        expect(page.locator("#local-logout")).to_be_visible()
+        expect(page.locator("#token")).to_be_hidden()
+        expect(page.locator("#status")).to_contain_text(status)
+    goto("/world")
+    expect(page.locator("#token")).to_be_hidden()
+    expect(page.locator("#map .own")).to_have_count(1)
+    goto("/")
+    expect(page.locator("#character-name")).to_have_text(f"Хозяйство #{first['character_id']}")
+    goto("/farm")
+    expect(page.locator(".plot")).to_have_count(4)
+    goto("/storage")
+    expect(page.locator("#status")).to_contain_text("Склад обновлён")
+    page.locator("#local-logout").click()
+    expect(page).to_have_url(BASE + "/")
+    expect(page.locator("#login-panel")).to_be_visible()
+    expect(page.locator("#character-panel")).to_be_hidden()
+    assert page.evaluate("() => sessionStorage.getItem('dao:local-playtest:v1') === null")
+    page.go_back(wait_until="load")
+    expect(page).to_have_url(BASE + "/farm")
+    expect(page.locator("#token")).to_be_visible()
+    expect(page.locator(".plot")).to_have_count(0)
+    # Simulate a revoked/stale cached token, but use real server rejection.
+    page.evaluate("() => sessionStorage.setItem('dao:local-playtest:v1', 'invalid-roster-token-for-test-000001')")
+    page.goto(BASE + "/market", wait_until="domcontentloaded")
+    expect(page).to_have_url(BASE + "/")
+    expect(page.locator("#login-panel")).to_be_visible()
+    assert page.evaluate("() => sessionStorage.getItem('dao:local-playtest:v1') === null")
+    assert first == api("/api/v1/character")
+    print("BROWSER_OK local entry, 10 private pages, tab isolation, logout, history and real 401")
+
+    # The direct per-page mode is still supported; provisioning is idempotent.
     goto("/")
     for path in PAGES[1:]:
         assert page.locator(f'a[href="{path}"]').count() >= 1, path
