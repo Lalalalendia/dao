@@ -1,4 +1,4 @@
-use super::{authorized, storage_error, AppState};
+use super::{storage_error, AppState};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
@@ -27,10 +27,8 @@ pub(super) async fn tiles(State(s): State<AppState>, Query(w): Query<Window>) ->
 }
 
 pub(super) async fn estate(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &s.token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match s.store.estate(&dao_contracts::Subject::local_demo()).await {
+    let Some(subject)=s.auth.subject(&headers) else{return StatusCode::UNAUTHORIZED.into_response();};
+    match s.store.estate(&subject).await {
         Ok(Some(estate)) => Json(estate).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => storage_error(e),
