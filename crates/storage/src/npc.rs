@@ -301,7 +301,7 @@ impl Storage{
     async fn npc_step_policy(&self,policy:Policy,wait:bool)->Result<bool,StorageError>{
         let mut tx=self.pool.begin().await?;
         let locked=market::background_lock(&mut tx,wait).await?;
-        if !locked{return Ok(false);}
+        if !locked{tx.rollback().await?;return Ok(false);}
         let at=now(&mut tx).await?;
         let agent=sqlx::query_as::<_,Agent>(
             "SELECT slot,character_id,turns,resource_remaining FROM dao.npc_agents
