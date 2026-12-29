@@ -3,7 +3,7 @@
 Автономная браузерная игра о земледелии, культивации и экономике единого мира. Не зависит от TOR. Игровая валюта не связана с PC и реальными деньгами.
 
 ## DAO-FOUNDATION-01 (0.2.0-dev)
-Rust workspace, PostgreSQL, серверные часы, каталог стартового баланса, атомарное создание одного хозяйства на идентичность, HTTP health/readiness, CI. Это фундамент, не полноценная MMORPG. Посев, сбор, рынок и NPC ещё не перенесены на сервер.
+Rust workspace, PostgreSQL, серверные часы, каталог стартового баланса, атомарное создание одного хозяйства на идентичность, HTTP health/readiness, CI. Основные игровые механики реализованы на сервере. Баланс и многопользовательский режим требуют человеческого плейтеста; это ещё не публичный релиз.
 
 ## Локальный запуск
 Требуются Rust stable и PostgreSQL 16. Создайте **отдельную тестовую БД** dao_dev и пользователя, имеющего право создавать схему. Не используйте БД TOR.
@@ -14,7 +14,7 @@ export DAO_DEV_TOKEN="$(openssl rand -hex 32)"
 cargo run -p dao-web
 ```
 
-Сервер слушает только 127.0.0.1:8080 (DAO_PORT изменяет порт). При старте применяются миграции. Режим development-only, один локальный персонаж. Не проксировать наружу, не использовать токен как настоящую авторизацию. Без заданного токена и URL БД сервер не запускается.
+Сервер слушает только 127.0.0.1:8080 (DAO_PORT изменяет порт). При старте применяются миграции. Режим development-only; один локальный персонаж по умолчанию или явный локальный список участников. Не проксировать наружу, не использовать токен как настоящую авторизацию. Без одного из двух явно заданных режимов авторизации и URL БД сервер не запускается.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/healthz
@@ -23,6 +23,24 @@ curl -fsS http://127.0.0.1:8080/api/v1/rules
 curl -fsS -X POST -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character
 curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1/character
 ```
+
+## Локальный многопользовательский плейтест
+
+Отдельная БД `dao_local_playtest`, только loopback. Вместо `DAO_DEV_TOKEN` задайте путь к закрытому файлу участников: одна строка — стабильный ID и независимый случайный токен. Например, на Linux:
+
+```sh
+umask 077
+python3 -c 'import secrets; print("alice", secrets.token_hex(32)); print("bob", secrets.token_hex(32))' > roster.txt
+chmod 600 roster.txt
+unset DAO_DEV_TOKEN
+export DAO_DEV_ROSTER_FILE="$PWD/roster.txt"
+export DAO_DATABASE_URL='postgresql://dao:LOCAL_PASSWORD@127.0.0.1:5432/dao_local_playtest'
+export DAO_NPC_ENABLED=1
+export DAO_DISASTER_ENABLED=1
+cargo run -p dao-web
+```
+
+Создайте тестовую БД заранее. Каждый участник вводит только свой токен в существующем браузерном интерфейсе. Два режима авторизации взаимоисключающие. Не передавайте файл токенов в Git, логи или общий чат. До 986 записей; это предел списка, не гарантия допуска при исчерпанном резерве. Изменение токена при сохранении ID и перезапуске сохраняет персонажа; удаление записи отзывает доступ, но не удаляет игровое состояние. Не публикуйте этот сервер в интернете и не используйте БД TOR. Реальная внешняя авторизация и доступ удалённых участников — отдельный этап.
 
 ## Проверки
 ```sh
@@ -41,7 +59,7 @@ Open http://127.0.0.1:8080/farm and enter the local development token. The serve
 Open http://127.0.0.1:8080/storage. Inspect individual batches, create seeds from fresh produce, dispose of expired items and inspect the movement journal. Use a disposable dao_test database for the ignored PostgreSQL integration tests. Old stock is migrated as opening balances, not fabricated historical movements.
 
 ## Autonomous NPC world (NPC-01 candidate)
-On a disposable local DAO world, set `DAO_NPC_ENABLED=1` before starting dao-web. Bootstrap creates 14 characters once, using 1,400 stones from the existing starter reserve and normal starter inventory grants. Two per region; seven farmers, two miners, one woodcutter, two alchemists, two tool makers. Browse /npc and /market. The worker executes up to two due NPC turns every 30 seconds; each agent is scheduled six hours after its last committed turn. No offline fast-forward. Stop the worker by removing the flag and restarting; existing NPCs, stock and orders remain. No public NPC command endpoint. Leave disabled for the isolated pre-NPC CI fixtures.
+On a disposable local DAO world, set `DAO_NPC_ENABLED=1` before starting dao-web. Bootstrap creates 14 characters once, using 1,400 stones from the existing starter reserve and normal starter inventory grants. Two per region; seven farmers, two miners, one woodcutter, two alchemists, two tool makers. Browse /npc and /market. The worker attempts up to fourteen due NPC turns every 30 seconds, interleaved with market and land maintenance and subject to a soft 12-second sweep budget; each agent is scheduled six hours after its last committed turn. No offline fast-forward. Stop the worker by removing the flag and restarting; existing NPCs, stock and orders remain. No public NPC command endpoint. Leave disabled for the isolated pre-NPC CI fixtures.
 
 ## Cultivation and professions
 Open /cultivation with the local token. Choose a primary profession, train with food (optionally a pill), break through at XP thresholds, and use specialist recipes. Secondary batches unlock at stage 1. Cultivation is voluntary; normal farm access is unchanged. Current regional extraction pools are finite, with no reset.

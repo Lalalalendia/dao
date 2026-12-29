@@ -9,3 +9,7 @@
 *.db
 .idea/
 .vscode/
+
+# Local development credentials, never commit
+/roster.txt
+/.dao-roster*

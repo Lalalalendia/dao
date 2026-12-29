@@ -27,7 +27,8 @@ Status: implementation in independent repository, foundation candidate; acceptan
 | DAO-PERF-03–07 | Mixed-load baseline, lock profiling, rejected single gate, equal-capacity pools and background progress | Recorded experiments; shared pool remains default |
 | DAO-PERF-08–09 | Queued background advisory lock, 500 ms lock timeout | 14/14 NPC turns during saturated test; real PostgreSQL timeout/rollback/reuse tests |
 | DAO-PERF-10 | Server background sweep with bounded advisory wait, interleaved queues and soft budget | Exact scheduler under mixed load, bounded attempts, no replay, full CI before acceptance |
-| DAO-PLAYTEST-01D | Human playtest, measured bottleneck corrections and remaining economy balance | Real feedback, repeatable performance comparison, sustainable income evidence |
+| DAO-PLAYTEST-01D-A | Local multi-identity roster, HTTP ownership/isolation and real two-account trade | Distinct verified subjects, no cross-account writes, replay, restart, rotation; loopback only |
+| DAO-PLAYTEST-01D-B | Human playtest, measured bottleneck corrections and remaining economy balance | Real feedback, repeatable performance comparison, sustainable income evidence |
 | DAO-TOR-01 | Integration identity, routing, isolation, migration and rollback | Separate approval, verified SHA and full TOR regression |
 
 MVP: WORLD/FARM/STORAGE/MARKET/NPC plus modest cultivation. Land trading, sects, advanced contracts, credit, insurance, PvP and monetization are not launch blockers. Keep one world and no seasonal wipe; no permanent connection required. Balance is provisional until human testing.

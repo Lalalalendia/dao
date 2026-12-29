@@ -9,7 +9,7 @@
 | GET | /api/v1/character | Local character, 404 if absent |
 | POST | /api/v1/character | Idempotent creation and starter grant |
 
-Last two endpoints require explicit Authorization: Bearer DAO_DEV_TOKEN. The server binds to loopback only. No cookie, no client-provided subject, no real login. Do not publish this development API. GET has no writes. POST responds 200 whether newly created or already present; 401 missing/invalid token, 409 finite starter reserve exhausted, 503 storage unavailable. Production auth, CSRF/Origin for cookie sessions, rate limits, HTTPS, and idempotent general commands are pending.
+Last two endpoints require explicit Authorization: Bearer with either the single DAO_DEV_TOKEN or one token from the configured DAO_DEV_ROSTER_FILE (exactly one mode). The server binds to loopback only. No cookie, no client-provided subject, no real login. Do not publish this development API. GET has no writes. POST responds 200 whether newly created or already present; 401 missing/invalid token, 409 finite starter reserve exhausted, 503 storage unavailable. Production auth, CSRF/Origin for cookie sessions, rate limits, HTTPS, and idempotent general commands are pending. The development roster maps each token to a stable server-selected local-playtest subject; duplicate tokens/IDs and ambiguous authorization headers are rejected. No request-supplied identity can override the token. All private routes share this adapter. The file is loaded at startup, must be private (0600 on Unix), and is never served or logged. Token rotation/removal takes effect on restart. The single-demo mode retains local:demo.
 
 ## WORLD-01 development endpoints
 
