@@ -26,6 +26,10 @@ curl -fsS -H "Authorization: Bearer $DAO_DEV_TOKEN" http://127.0.0.1:8080/api/v1
 
 ## Локальный многопользовательский плейтест
 
+### Готовая Windows x64 сборка (без компиляции)
+
+Workflow [DAO Windows Pilot](https://github.com/Lalalalendia/dao/actions/workflows/windows-pilot.yml) собирает тестовый пакет из точного SHA. После успешного прогона скачайте артефакт `dao-windows-x64-<SHA>`, распакуйте целиком и выполните `dao-pilot.cmd init --players 3`, затем `dao-pilot.cmd run`. Нужны Docker Desktop и Python 3, но не Rust. Постоянное состояние хранится в `%LOCALAPPDATA%\\DAO\\pilot` вне архива, отдельно от ручного запуска из исходников. См. [инструкцию](docs/windows-pilot.md). Артефакты временные (14 дней), не публичные релизы. Windows CI проверяет нативный запуск без конфигурации, хеши и команды справки; полный Docker-пилот проверяется отдельно на Linux.
+
 ### Автоматический локальный запуск (Docker + Rust + Python 3)
 
 На компьютере с локальным Docker (в Windows — Docker Desktop с Linux containers), Rust stable и Python 3, из корня репозитория:
