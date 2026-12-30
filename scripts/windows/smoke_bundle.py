@@ -34,8 +34,7 @@ def main():
         env["LOCALAPPDATA"] = str(profile)
         # Exercise cmd wrappers with spaces in both paths and outside the repo.
         for args in ("--help", "init --help", "run --help", "status --help", "stop-db --help"):
-            result = subprocess.run(["cmd.exe", "/d", "/s", "/c",
-                                     f'""{target / "dao-pilot.cmd"}" {args}"'],
+            result = subprocess.run(f'cmd.exe /d /s /c ""{target / "dao-pilot.cmd"}" {args}"',
                                     cwd=base, env=env, text=True, capture_output=True,
                                     timeout=30)
             assert result.returncode == 0, (args, result.returncode)
