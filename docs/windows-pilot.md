@@ -6,7 +6,7 @@
 
 Требуются Windows x64, Python 3 в PATH и запущенный Docker Desktop
 в режиме Linux containers с локальным Docker-контекстом.
-Rust и Visual Studio для готового бинарника не нужны.
+Rust и Visual Studio для готового бинарника не нужны. Если Windows сообщает об отсутствии VCRUNTIME, установите официальный Microsoft Visual C++ Redistributable x64.
 Не используйте удалённый Docker daemon и не публикуйте порты игры.
 Распакуйте весь архив, а не только dao-web.exe.
 
